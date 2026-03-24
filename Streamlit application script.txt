@@ -1,0 +1,772 @@
+import streamlit as st
+import pandas as pd
+import json
+from datetime import datetime, timedelta
+from snowflake.snowpark.context import get_active_session
+
+
+st.set_page_config(layout="wide", page_title="Snopi.ai - Org Intelligence Hub")
+
+GREEN = "#22C55E"
+GREEN_DARK = "#16A34A"
+GREEN_DEEP = "#15803D"
+GREEN_LIGHT = "#DCFCE7"
+GREEN_PALE = "#F0FDF4"
+BG = "#F5F6FA"
+CARD = "#FFFFFF"
+DARK = "#2E8B57"
+TEXT = "#111827"
+TEXT_MID = "#374151"
+TEXT_LIGHT = "#6B7280"
+LLM = "claude-3-5-sonnet"
+
+st.markdown(f"""<style>
+    .stApp {{ background-color: {BG}; }}
+    [data-testid="stSidebar"] {{ background: linear-gradient(180deg, {DARK} 0%, #236B43 100%); }}
+    [data-testid="stSidebar"] * {{ color: #E5E7EB !important; }}
+    [data-testid="stSidebar"] .stSelectbox label {{ color: #C6EFD8 !important; font-size: 12px; text-transform: uppercase; letter-spacing: 0.5px; }}
+    h1 {{ color: {TEXT} !important; font-weight: 800 !important; font-size: 1.8rem !important; }}
+    h2 {{ color: {TEXT} !important; font-weight: 700 !important; font-size: 1.3rem !important; }}
+    h3 {{ color: {TEXT_MID} !important; font-weight: 700 !important; }}
+    h4 {{ color: {TEXT_MID} !important; font-weight: 600 !important; font-size: 0.95rem !important; }}
+    [data-testid="stMetricValue"] {{ color: {TEXT} !important; font-weight: 800; font-size: 1.7rem !important; }}
+    [data-testid="stMetricLabel"] {{ font-weight: 600; color: {TEXT_LIGHT} !important; font-size: 0.8rem !important; text-transform: uppercase; letter-spacing: 0.3px; }}
+    div[data-testid="stMetric"] {{ background: {CARD}; padding: 18px 22px; border-radius: 14px; box-shadow: 0 1px 6px rgba(0,0,0,0.04); border: 1px solid #F0F0F0; }}
+    .stButton > button {{ background: {DARK} !important; color: white !important; border: none !important; border-radius: 10px !important; padding: 8px 22px !important; font-weight: 600 !important; font-size: 0.85rem !important; box-shadow: 0 2px 6px rgba(46,139,87,0.25) !important; transition: all 0.2s !important; }}
+    .stButton > button:hover {{ background: #236B43 !important; box-shadow: 0 4px 12px rgba(46,139,87,0.4) !important; transform: translateY(-1px) !important; }}
+    .stTabs [data-baseweb="tab-list"] {{ gap: 2px; background: {CARD}; border-radius: 12px; padding: 4px; box-shadow: 0 1px 3px rgba(0,0,0,0.04); border: 1px solid #F0F0F0; }}
+    .stTabs [data-baseweb="tab"] {{ border-radius: 8px; padding: 8px 18px; font-weight: 600; font-size: 0.82rem; }}
+    .stTabs [aria-selected="true"] {{ background: {DARK} !important; color: white !important; border-radius: 8px; }}
+    .stDataFrame {{ border-radius: 10px; overflow: hidden; }}
+    .sect {{ background: {DARK}; color: white; padding: 9px 18px; border-radius: 10px; margin: 18px 0 12px 0; font-weight: 700; font-size: 0.85rem; letter-spacing: 0.5px; }}
+    .card {{ background: {CARD}; padding: 14px 16px; border-radius: 12px; border-left: 4px solid {GREEN}; margin: 6px 0; box-shadow: 0 1px 4px rgba(0,0,0,0.04); transition: transform 0.15s; }}
+    .card:hover {{ transform: translateY(-1px); box-shadow: 0 3px 10px rgba(0,0,0,0.07); }}
+    .ecard {{ background: {CARD}; border: 1px solid #E5E7EB; padding: 14px 16px; border-radius: 12px; margin: 6px 0; border-left: 4px solid {GREEN}; }}
+    .ecard:hover {{ box-shadow: 0 3px 10px rgba(0,0,0,0.06); }}
+    .hi {{ color: {GREEN_DEEP}; font-weight: 700; }}
+    .md {{ color: #D97706; font-weight: 700; }}
+    .lo {{ color: #EF4444; font-weight: 700; }}
+    .ai-box {{ background: linear-gradient(135deg, {GREEN_PALE}, #F0FFF4); padding: 18px 20px; border-radius: 12px; border-left: 4px solid {DARK}; margin: 10px 0; }}
+    .email-box {{ background: {CARD}; border: 1px solid #E5E7EB; padding: 18px 20px; border-radius: 12px; white-space: pre-wrap; line-height: 1.6; }}
+    .pcard {{ background: {CARD}; padding: 16px 20px; border-radius: 14px; margin: 8px 0; box-shadow: 0 1px 6px rgba(0,0,0,0.04); border: 1px solid #F0F0F0; }}
+    .badge {{ display: inline-block; padding: 2px 10px; border-radius: 20px; font-size: 11px; font-weight: 700; margin: 0 4px 0 0; }}
+    .bg {{ background: {GREEN_LIGHT}; color: {GREEN_DEEP}; }}
+    .ba {{ background: #FEF3C7; color: #92400E; }}
+    .br {{ background: #FEE2E2; color: #DC2626; }}
+    .bb {{ background: #E0F2FE; color: #0369A1; }}
+    .mini {{ background: {GREEN_PALE}; padding: 8px; border-radius: 8px; text-align: center; }}
+    .mini-label {{ font-size: 11px; color: {TEXT_LIGHT}; font-weight: 600; text-transform: uppercase; letter-spacing: 0.3px; }}
+    .mini-val {{ font-size: 18px; font-weight: 800; }}
+    .spi-row {{ padding: 14px 18px; border-radius: 12px; margin: 6px 0; display: flex; justify-content: space-between; align-items: center; box-shadow: 0 1px 4px rgba(0,0,0,0.04); }}
+    .info-tip {{ background: {CARD}; padding: 12px 16px; border-radius: 10px; margin-bottom: 12px; border-left: 4px solid {GREEN}; border: 1px solid #F0F0F0; }}
+</style>
+""", unsafe_allow_html=True)
+
+logo_col, title_col = st.columns([1, 11])
+with logo_col:
+    try:
+        st.image("logo.png", width=68)
+    except:
+        st.markdown(f'<div style="width:52px;height:52px;background:{DARK};border-radius:12px;display:flex;align-items:center;justify-content:center;font-size:24px;font-weight:900;color:white;">S</div>', unsafe_allow_html=True)
+with title_col:
+    st.markdown(f'<div style="padding-top:2px;"><div style="font-size:26px;font-weight:800;color:{TEXT};line-height:1.2;">Snopi<span style="color:{DARK};">.ai</span></div><div style="color:{TEXT_LIGHT};font-size:13px;margin-top:2px;">Organizational Intelligence Hub</div></div>', unsafe_allow_html=True)
+
+conn = st.connection("snowflake")
+session = conn.session()
+DB_PM = "SNOPI_CONSUME.PROJECT_MANAGEMENT"
+DB_LD = "SNOPI_CONSUME.LEADERSHIP"
+DB_DL = "SNOPI_CONSUME.DELIVERY"
+DB_HR = "SNOPI_CONSUME.HR_RESOURCE_MGMT"
+
+st.sidebar.markdown(f'<div style="padding:16px 0 8px 0;font-size:20px;font-weight:800;color:white;">Snopi<span style="color:{GREEN_LIGHT};">.ai</span></div>', unsafe_allow_html=True)
+user_role = st.sidebar.selectbox("Role", ["BU Lead", "Architect", "Resource Manager", "Project Manager", "Customer Success"])
+global_search = st.text_input("Search projects...", placeholder="Filter by project name...")
+
+if "new_sow" not in st.session_state:
+    st.session_state.new_sow = ""
+
+def fmt_cur(v):
+    if v is None: return "N/A"
+    v = float(v)
+    if abs(v) >= 1e6: return f"${v/1e6:.1f}M"
+    if abs(v) >= 1e3: return f"${v/1e3:.0f}K"
+    return f"${v:,.0f}"
+
+def ai_gen(sys, usr):
+    s = sys.replace("'", "''")
+    u = usr.replace("'", "''")
+    r = session.sql(f"SELECT SNOWFLAKE.CORTEX.COMPLETE('{LLM}',[{{'role':'system','content':'{s}'}},{{'role':'user','content':'{u}'}}],{{'max_tokens':2000}}) AS R").collect()
+    return json.loads(r[0]["R"])["choices"][0]["messages"]
+
+def rag_b(s):
+    c = {"RED": "br", "AMBER": "ba"}.get(s, "bg")
+    return f'<span class="badge {c}">{s}</span>'
+
+@st.cache_data(ttl=300)
+def q_rm_kpis(_s):
+    return _s.sql(f"SELECT COUNT(CASE WHEN STATUS='BENCH' THEN 1 END) as BENCH_COUNT,AVG(CASE WHEN STATUS='BENCH' THEN DATEDIFF('day',LAST_PROJECT_END_DATE,CURRENT_DATE()) END) as AVG_BENCH_DAYS,COUNT(CASE WHEN IS_SHADOW=TRUE THEN 1 END) as SHADOW_COUNT,COUNT(*) as TOTAL_RESOURCES,ROUND(COUNT(CASE WHEN IS_SHADOW=TRUE THEN 1 END)*100.0/NULLIF(COUNT(*),0),1) as SHADOW_RATIO,AVG(PERFORMANCE_RATING) as AVG_PERFORMANCE FROM {DB_HR}.RESOURCE_PLANNER").to_pandas()
+
+@st.cache_data(ttl=300)
+def q_bench_aging(_s):
+    return _s.sql(f"SELECT RESOURCE_NAME,SKILLS,BENCH_START_DATE,LAST_PROJECT_END_DATE,DATEDIFF('day',COALESCE(LAST_PROJECT_END_DATE,BENCH_START_DATE),CURRENT_DATE()) as DAYS_ON_BENCH,RESOURCE_ROLE_TYPE,CASE WHEN DATEDIFF('day',COALESCE(LAST_PROJECT_END_DATE,BENCH_START_DATE),CURRENT_DATE())>60 THEN 'CRITICAL' WHEN DATEDIFF('day',COALESCE(LAST_PROJECT_END_DATE,BENCH_START_DATE),CURRENT_DATE())>30 THEN 'WARNING' ELSE 'NORMAL' END as STATUS FROM {DB_HR}.RESOURCE_PLANNER WHERE STATUS='BENCH' ORDER BY DAYS_ON_BENCH DESC").to_pandas()
+
+@st.cache_data(ttl=300)
+def q_skill_match(_s, txt, k=10):
+    return _s.sql(f"SELECT kp.RESOURCE_NAME,kp.SKILLS,kp.EXPERIENCE_YEARS,kp.AVG_PROJECT_RATING,kp.CERTIFICATIONS,rp.CURRENT_UTILIZATION,rp.STATUS,VECTOR_COSINE_SIMILARITY(kp.PROFILE_EMBEDDING,SNOWFLAKE.CORTEX.EMBED_TEXT_768('snowflake-arctic-embed-m','{txt.replace(chr(39),chr(39)+chr(39))}')) AS FIT_SCORE FROM {DB_HR}.KNOWLEDGE_PROFILES kp JOIN {DB_HR}.RESOURCE_PLANNER rp ON kp.RESOURCE_ID=rp.RESOURCE_ID WHERE kp.PROFILE_EMBEDDING IS NOT NULL ORDER BY FIT_SCORE DESC LIMIT {k}").to_pandas()
+
+@st.cache_data(ttl=300)
+def q_vacation(_s):
+    return _s.sql(f"SELECT r.RESOURCE_NAME,r.SKILLS,p.PROJECT_NAME,p.PROJECT_TIER,m.MILESTONE_NAME,m.MILESTONE_DATE,l.LEAVE_START,l.LEAVE_END,DATEDIFF('day',l.LEAVE_START,l.LEAVE_END) AS LEAVE_DAYS,CASE WHEN p.PROJECT_TIER='TIER_1' AND m.IS_CRITICAL=TRUE THEN 'CRITICAL' WHEN p.PROJECT_TIER='TIER_1' THEN 'HIGH' WHEN p.PROJECT_TIER='TIER_2' AND m.IS_CRITICAL=TRUE THEN 'MEDIUM' ELSE 'LOW' END as IMPACT_LEVEL,CASE WHEN p.PROJECT_TIER='TIER_1' AND m.IS_CRITICAL=TRUE THEN 100 WHEN p.PROJECT_TIER='TIER_1' THEN 75 WHEN p.PROJECT_TIER='TIER_2' AND m.IS_CRITICAL=TRUE THEN 50 ELSE 25 END as IMPACT_SCORE FROM {DB_HR}.RESOURCE_PLANNER r JOIN {DB_PM}.PROJECT_MASTER p ON r.PROJECT_ID=p.PROJECT_ID JOIN {DB_PM}.CRITICAL_MILESTONES m ON p.PROJECT_ID=m.PROJECT_ID JOIN {DB_HR}.HR1_LEAVES l ON r.RESOURCE_ID=l.RESOURCE_ID WHERE m.MILESTONE_DATE BETWEEN l.LEAVE_START AND l.LEAVE_END AND m.MILESTONE_DATE BETWEEN CURRENT_DATE() AND DATEADD('day',60,CURRENT_DATE()) AND DATEDIFF('day',l.LEAVE_START,l.LEAVE_END)>5 ORDER BY IMPACT_SCORE DESC").to_pandas()
+
+@st.cache_data(ttl=300)
+def q_scarcity(_s):
+    return _s.sql(f"SELECT SKILL_NAME,DEMAND_COUNT,SUPPLY_COUNT,(DEMAND_COUNT-SUPPLY_COUNT) as GAP,ROUND(DEMAND_COUNT*1.0/NULLIF(SUPPLY_COUNT,0),2) as SCARCITY_INDEX,CASE WHEN DEMAND_COUNT*1.0/NULLIF(SUPPLY_COUNT,0)>3 THEN 'CRITICAL' WHEN DEMAND_COUNT*1.0/NULLIF(SUPPLY_COUNT,0)>2 THEN 'HIGH' WHEN DEMAND_COUNT*1.0/NULLIF(SUPPLY_COUNT,0)>1.5 THEN 'MEDIUM' ELSE 'LOW' END as SCARCITY_LEVEL FROM {DB_HR}.HR1_DATA WHERE DEMAND_COUNT>SUPPLY_COUNT ORDER BY SCARCITY_INDEX DESC").to_pandas()
+
+@st.cache_data(ttl=300)
+def q_evidence(_s, r=4.0):
+    return _s.sql(f"SELECT kp.RESOURCE_NAME,kp.SKILLS,kp.PAST_PROJECTS_LIST,kp.AVG_PROJECT_RATING,kp.CERTIFICATIONS,kp.UNIQUE_SKILLS,rp.PROJECTS_COMPLETED,rp.PROJECT_SUCCESS_RATE FROM {DB_HR}.KNOWLEDGE_PROFILES kp JOIN {DB_HR}.RESOURCE_PLANNER rp ON kp.RESOURCE_ID=rp.RESOURCE_ID WHERE kp.AVG_PROJECT_RATING>={r} ORDER BY kp.AVG_PROJECT_RATING DESC").to_pandas()
+
+@st.cache_data(ttl=300)
+def q_shadow_ratio(_s):
+    return _s.sql(f"SELECT RESOURCE_ROLE_TYPE,COUNT(*) as COUNT,SUM(CASE WHEN IS_SHADOW=TRUE THEN 1 ELSE 0 END) as SHADOW_COUNT,SUM(CASE WHEN IS_SHADOW=FALSE THEN 1 ELSE 0 END) as BILLABLE_COUNT,ROUND(AVG(CURRENT_UTILIZATION),1) as AVG_UTILIZATION,ROUND(AVG(PERFORMANCE_RATING),2) as AVG_RATING FROM {DB_HR}.RESOURCE_PLANNER WHERE STATUS!='BENCH' GROUP BY RESOURCE_ROLE_TYPE ORDER BY RESOURCE_ROLE_TYPE").to_pandas()
+
+@st.cache_data(ttl=300)
+def q_unique_skills(_s):
+    return _s.sql(f"SELECT kp.RESOURCE_NAME,kp.UNIQUE_SKILLS,kp.SKILLS,kp.AVG_PROJECT_RATING,rp.STATUS,rp.CURRENT_UTILIZATION FROM {DB_HR}.KNOWLEDGE_PROFILES kp JOIN {DB_HR}.RESOURCE_PLANNER rp ON kp.RESOURCE_ID=rp.RESOURCE_ID WHERE kp.UNIQUE_SKILLS IS NOT NULL ORDER BY kp.AVG_PROJECT_RATING DESC").to_pandas()
+
+@st.cache_data(ttl=300)
+def q_bu_kpis(_s):
+    return _s.sql(f"SELECT COUNT(*) as TOTAL_PROJECTS,SUM(CASE WHEN RAG_STATUS='RED' THEN 1 ELSE 0 END) as RED_PROJECTS,SUM(CASE WHEN RAG_STATUS='AMBER' THEN 1 ELSE 0 END) as AMBER_PROJECTS,SUM(CASE WHEN RAG_STATUS='GREEN' THEN 1 ELSE 0 END) as GREEN_PROJECTS,ROUND((SUM(DELAYED_MILESTONES)*100.0/NULLIF(SUM(TOTAL_MILESTONES),0)),1) as MILESTONE_SLIPPAGE_RATE,SUM(BILLABLE_HOURS_UNINVOICED*HOURLY_RATE) as UNBILLED_WIP_AMOUNT,ROUND(AVG(WEEKLY_CLIENT_RATING),2) as AVG_CLIENT_SENTIMENT FROM {DB_PM}.PROJECT_MASTER").to_pandas()
+
+@st.cache_data(ttl=300)
+def q_health(_s):
+    return _s.sql(f"SELECT RAG_STATUS,COUNT(*) as COUNT FROM {DB_PM}.PROJECT_MASTER GROUP BY RAG_STATUS").to_pandas()
+
+@st.cache_data(ttl=300)
+def q_client_sent(_s):
+    return _s.sql(f"SELECT PROJECT_NAME,CLIENT_NAME,WEEKLY_CLIENT_RATING,RAG_STATUS FROM {DB_PM}.PROJECT_MASTER ORDER BY WEEKLY_CLIENT_RATING ASC").to_pandas()
+
+@st.cache_data(ttl=300)
+def q_similar(_s, txt, k=5):
+    return _s.sql(f"SELECT d.PROJECT_NAME,d.PROJECT_DESCRIPTION,d.SOW_TEXT,m.CLIENT_NAME,m.PROJECT_TIER,m.RAG_STATUS,m.TECH_STACK,m.ANNUAL_REVENUE,m.COST_TO_SERVE,m.NPS_SCORE,m.WEEKLY_CLIENT_RATING,m.MARKET_SHARE_POTENTIAL,m.ESCALATION_STATUS,m.GROSS_PROFIT,m.CREATED_AT AS PROJECT_START,DATEADD('day',m.PROJECT_DURATION_DAYS,m.CREATED_AT) AS PROJECT_END,m.PROJECT_DURATION_DAYS,DATEDIFF('day',m.CREATED_AT,CURRENT_TIMESTAMP()) AS RECENCY_DAYS,rp.RESOURCE_NAME AS POC_NAME,VECTOR_COSINE_SIMILARITY(d.DOC_EMBEDDING,SNOWFLAKE.CORTEX.EMBED_TEXT_768('snowflake-arctic-embed-m','{txt.replace(chr(39),chr(39)+chr(39))}')) AS SIMILARITY FROM {DB_DL}.PROJECT_DOCS d JOIN {DB_PM}.PROJECT_MASTER m ON d.PROJECT_ID=m.PROJECT_ID LEFT JOIN {DB_HR}.RESOURCE_PLANNER rp ON m.LEAD_RESOURCE_ID=rp.RESOURCE_ID WHERE d.DOC_EMBEDDING IS NOT NULL ORDER BY SIMILARITY DESC LIMIT {k}").to_pandas()
+
+@st.cache_data(ttl=300)
+def q_client_sent_for(_s, names):
+    ns = ",".join([f"'{c.replace(chr(39),chr(39)+chr(39))}'" for c in names])
+    return _s.sql(f"SELECT CLIENT_NAME,INSIGHT_TEXT,CALL_DATE,SNOWFLAKE.CORTEX.SENTIMENT(TRANSCRIPT_TEXT) AS SENTIMENT_SCORE FROM {DB_LD}.CLIENT_INSIGHTS WHERE CLIENT_NAME IN ({ns}) ORDER BY CALL_DATE DESC").to_pandas()
+
+@st.cache_data(ttl=300)
+def q_expert_match(_s, txt, k=10):
+    return _s.sql(f"SELECT kp.RESOURCE_NAME,kp.SKILLS,kp.EXPERIENCE_YEARS,kp.AVG_PROJECT_RATING,kp.CERTIFICATIONS,kp.UNIQUE_SKILLS,rp.STATUS,rp.CURRENT_UTILIZATION,rp.IS_SHADOW,rp.BACKUP_RESOURCE,rp.BENCH_START_DATE,rp.PERFORMANCE_RATING,VECTOR_COSINE_SIMILARITY(kp.PROFILE_EMBEDDING,SNOWFLAKE.CORTEX.EMBED_TEXT_768('snowflake-arctic-embed-m','{txt.replace(chr(39),chr(39)+chr(39))}')) AS FIT_SCORE FROM {DB_HR}.KNOWLEDGE_PROFILES kp JOIN {DB_HR}.RESOURCE_PLANNER rp ON kp.RESOURCE_ID=rp.RESOURCE_ID WHERE kp.PROFILE_EMBEDDING IS NOT NULL ORDER BY FIT_SCORE DESC LIMIT {k}").to_pandas()
+
+@st.cache_data(ttl=300)
+def q_components(_s):
+    return _s.sql(f"SELECT COMPONENT_NAME,REUSE_COUNT,LAST_USED_PROJECT FROM {DB_DL}.KNOWLEDGE_BASE WHERE COMPONENT_TYPE='REUSABLE' ORDER BY REUSE_COUNT DESC LIMIT 10").to_pandas()
+
+@st.cache_data(ttl=300)
+def q_components_with_poc(_s):
+    return _s.sql(f"SELECT kb.COMPONENT_NAME,kb.REUSE_COUNT,kb.LAST_USED_PROJECT,rp.RESOURCE_NAME AS POC_NAME FROM {DB_DL}.KNOWLEDGE_BASE kb LEFT JOIN {DB_PM}.PROJECT_MASTER pm ON kb.LAST_USED_PROJECT=pm.PROJECT_NAME LEFT JOIN {DB_HR}.RESOURCE_PLANNER rp ON pm.LEAD_RESOURCE_ID=rp.RESOURCE_ID WHERE kb.COMPONENT_TYPE='REUSABLE' ORDER BY kb.REUSE_COUNT DESC LIMIT 10").to_pandas()
+
+@st.cache_data(ttl=300)
+def q_tech_debt(_s):
+    return _s.sql(f"SELECT ISSUE_PATTERN,OCCURRENCE_COUNT,RECOMMENDED_SOLUTION FROM {DB_DL}.KNOWLEDGE_BASE WHERE ISSUE_TYPE='RECURRING_BUG' ORDER BY OCCURRENCE_COUNT DESC LIMIT 10").to_pandas()
+
+@st.cache_data(ttl=300)
+def q_pm_kpis(_s, f=""):
+    w = f"WHERE LOWER(PROJECT_NAME) LIKE LOWER('%{f}%')" if f else ""
+    return _s.sql(f"SELECT AVG(CASE WHEN PLANNED_VALUE>0 THEN EARNED_VALUE/PLANNED_VALUE END) as AVG_SPI,AVG(CASE WHEN ORIGINAL_TASKS>0 THEN ((CURRENT_TASKS-ORIGINAL_TASKS)*100.0/ORIGINAL_TASKS) END) as AVG_SCOPE_CREEP,COUNT(CASE WHEN RAG_STATUS='RED' THEN 1 END) as RED_PROJECTS,AVG(WEEKLY_CLIENT_RATING) as AVG_SENTIMENT FROM {DB_PM}.PROJECT_MASTER {w}").to_pandas()
+
+@st.cache_data(ttl=300)
+def q_spi(_s, f=""):
+    w = f"WHERE LOWER(PROJECT_NAME) LIKE LOWER('%{f}%')" if f else ""
+    return _s.sql(f"SELECT PROJECT_NAME,CLIENT_NAME,EARNED_VALUE,PLANNED_VALUE,ROUND(CASE WHEN PLANNED_VALUE>0 THEN EARNED_VALUE/PLANNED_VALUE ELSE 0 END,2) as SPI FROM {DB_PM}.PROJECT_MASTER {w} ORDER BY SPI ASC").to_pandas()
+
+@st.cache_data(ttl=300)
+def q_scope(_s, f=""):
+    w = f"WHERE LOWER(PROJECT_NAME) LIKE LOWER('%{f}%')" if f else ""
+    return _s.sql(f"SELECT PROJECT_NAME,ORIGINAL_TASKS,CURRENT_TASKS,ROUND(((CURRENT_TASKS-ORIGINAL_TASKS)*100.0/NULLIF(ORIGINAL_TASKS,0)),1) as SCOPE_CREEP_PCT FROM {DB_PM}.PROJECT_MASTER {w} ORDER BY SCOPE_CREEP_PCT DESC").to_pandas()
+
+@st.cache_data(ttl=300)
+def q_tasks(_s, f=""):
+    w = f"AND LOWER(PROJECT_NAME) LIKE LOWER('%{f}%')" if f else ""
+    return _s.sql(f"SELECT PROJECT_NAME,RAID_TYPE,DESCRIPTION,STATUS,OWNER,DUE_DATE,IMPACT_SCORE,PROBABILITY_SCORE,(IMPACT_SCORE*PROBABILITY_SCORE) AS RISK_SCORE,CASE WHEN (IMPACT_SCORE*PROBABILITY_SCORE)>=16 THEN 'CRITICAL' WHEN (IMPACT_SCORE*PROBABILITY_SCORE)>=9 THEN 'HIGH' WHEN (IMPACT_SCORE*PROBABILITY_SCORE)>=4 THEN 'MEDIUM' ELSE 'LOW' END AS CRITICALITY FROM {DB_PM}.CHANGE_LOGS WHERE STATUS IN ('OPEN','IN_PROGRESS') {w} ORDER BY RISK_SCORE DESC NULLS LAST").to_pandas()
+
+@st.cache_data(ttl=300)
+def q_proj_overview(_s, f=""):
+    w = f"WHERE LOWER(PROJECT_NAME) LIKE LOWER('%{f}%')" if f else ""
+    return _s.sql(f"SELECT PROJECT_NAME,CLIENT_NAME,RAG_STATUS,PROJECT_TIER,CURRENT_TASKS,ORIGINAL_TASKS,EARNED_VALUE,PLANNED_VALUE,ROUND(CASE WHEN PLANNED_VALUE>0 THEN EARNED_VALUE/PLANNED_VALUE ELSE 0 END,2) AS SPI,ROUND(CASE WHEN ORIGINAL_TASKS>0 THEN ((CURRENT_TASKS-ORIGINAL_TASKS)*100.0/ORIGINAL_TASKS) ELSE 0 END,1) AS SCOPE_CREEP_PCT,WEEKLY_CLIENT_RATING,NPS_SCORE,ESCALATION_STATUS,DELAYED_MILESTONES,TOTAL_MILESTONES FROM {DB_PM}.PROJECT_MASTER {w} ORDER BY CASE RAG_STATUS WHEN 'RED' THEN 1 WHEN 'AMBER' THEN 2 ELSE 3 END,SPI ASC").to_pandas()
+
+@st.cache_data(ttl=300)
+def q_summarize(_s, p):
+    r = _s.sql(f"SELECT SNOWFLAKE.CORTEX.SUMMARIZE(LISTAGG(COMMENT_TEXT,' | ') WITHIN GROUP (ORDER BY CREATED_AT DESC)) as SUMMARY FROM {DB_PM}.CHANGE_LOGS WHERE PROJECT_NAME='{p.replace(chr(39),chr(39)+chr(39))}' AND COMMENT_TEXT IS NOT NULL AND CREATED_AT>=DATEADD('day',-7,CURRENT_DATE())").to_pandas()
+    return r['SUMMARY'].iloc[0] if not r.empty and r['SUMMARY'].iloc[0] else "No recent comments."
+
+@st.cache_data(ttl=300)
+def q_wsent(_s, c):
+    return _s.sql(f"WITH ranked AS (SELECT TRANSCRIPT_TEXT,ROW_NUMBER() OVER (ORDER BY CALL_DATE DESC) as RN FROM {DB_LD}.CLIENT_INSIGHTS WHERE CLIENT_NAME='{c.replace(chr(39),chr(39)+chr(39))}' AND TRANSCRIPT_TEXT IS NOT NULL LIMIT 5),sentiments AS (SELECT RN,SNOWFLAKE.CORTEX.SENTIMENT(TRANSCRIPT_TEXT) as SCORE FROM ranked) SELECT SUM(CASE WHEN RN=1 THEN SCORE*0.50 WHEN RN=2 THEN SCORE*0.30 ELSE SCORE*0.20/3 END) as WEIGHTED_SENTIMENT FROM sentiments").to_pandas()
+
+@st.cache_data(ttl=300)
+def q_friction(_s, c):
+    r = _s.sql(f"SELECT SNOWFLAKE.CORTEX.COMPLETE('mistral-large2','Extract top 3 friction topics. Highlight each topic by wrapping it in asterisks like *topic name*. Be concise: '||LISTAGG(INSIGHT_TEXT,' | ') WITHIN GROUP (ORDER BY CREATED_AT DESC)) as FRICTION FROM {DB_LD}.CLIENT_INSIGHTS WHERE CLIENT_NAME='{c.replace(chr(39),chr(39)+chr(39))}' AND INSIGHT_TYPE='FEEDBACK'").to_pandas()
+    return r['FRICTION'].iloc[0] if not r.empty and r['FRICTION'].iloc[0] else "No data."
+
+@st.cache_data(ttl=300)
+def q_expansion_opp(_s, c):
+    r = _s.sql(f"SELECT SNOWFLAKE.CORTEX.COMPLETE('mistral-large2','Identify potential new use cases and resource assignment opportunities based on project insights. Focus on new capabilities, technology extensions, and team skill leveraging rather than revenue metrics. Be concise: '||LISTAGG(INSIGHT_TEXT,' | ') WITHIN GROUP (ORDER BY CREATED_AT DESC)) as OPP FROM {DB_LD}.CLIENT_INSIGHTS WHERE CLIENT_NAME='{c.replace(chr(39),chr(39)+chr(39))}'").to_pandas()
+    return r['OPP'].iloc[0] if not r.empty and r['OPP'].iloc[0] else "No data."
+
+@st.cache_data(ttl=300)
+def q_gap(_s, f=""):
+    q = f"SELECT PROJECT_NAME,CLIENT_NAME,ORIGINAL_SCOPE_POINTS,DELIVERED_POINTS,CASE WHEN ORIGINAL_SCOPE_POINTS>0 THEN ((ORIGINAL_SCOPE_POINTS-DELIVERED_POINTS)*100.0/ORIGINAL_SCOPE_POINTS) ELSE 0 END as DELIVERY_GAP_PCT FROM {DB_PM}.PROJECT_MASTER WHERE DELIVERED_POINTS<ORIGINAL_SCOPE_POINTS"
+    if f: q += f" AND LOWER(PROJECT_NAME) LIKE LOWER('%{f}%')"
+    return _s.sql(q).to_pandas()
+
+@st.cache_data(ttl=300)
+def q_expansion(_s):
+    return _s.sql(f"SELECT pm.PROJECT_NAME,pm.CLIENT_NAME,pm.TECH_STACK,pm.PROJECT_TIER,pm.NPS_SCORE,pm.WEEKLY_CLIENT_RATING,pm.RAG_STATUS,pd.PROJECT_DESCRIPTION,pd.SOW_TEXT,rp.RESOURCE_NAME,rp.SKILLS,rp.ROLE,rp.STATUS AS RESOURCE_STATUS FROM {DB_PM}.PROJECT_MASTER pm LEFT JOIN {DB_DL}.PROJECT_DOCS pd ON pm.PROJECT_ID=pd.PROJECT_ID LEFT JOIN {DB_HR}.RESOURCE_PLANNER rp ON pm.PROJECT_ID=rp.PROJECT_ID WHERE pm.NPS_SCORE>=60 AND pm.WEEKLY_CLIENT_RATING>=4.0 ORDER BY pm.NPS_SCORE DESC").to_pandas()
+
+@st.cache_data(ttl=300)
+def q_sent_deep(_s):
+    return _s.sql(f"SELECT CLIENT_NAME,CALL_DATE,INSIGHT_TYPE,INSIGHT_TEXT,TRANSCRIPT_TEXT,SNOWFLAKE.CORTEX.SENTIMENT(TRANSCRIPT_TEXT) AS SENTIMENT_SCORE FROM {DB_LD}.CLIENT_INSIGHTS ORDER BY SENTIMENT_SCORE ASC").to_pandas()
+
+@st.cache_data(ttl=300)
+def q_escalations(_s):
+    return _s.sql(f"SELECT PROJECT_NAME,CLIENT_NAME,ESCALATION_STATUS,RAG_STATUS,ESCALATION_RAISE_DATE,TECH_STACK,PROJECT_TIER FROM {DB_PM}.PROJECT_MASTER WHERE ESCALATION_STATUS='ACTIVE'").to_pandas()
+
+@st.cache_data(ttl=300)
+def q_hr(_s):
+    return _s.sql(f"SELECT SKILL_NAME,DEMAND_COUNT,SUPPLY_COUNT,DEMAND_COUNT-SUPPLY_COUNT AS GAP FROM {DB_HR}.HR1_DATA ORDER BY GAP DESC").to_pandas()
+
+@st.cache_data(ttl=300)
+def q_issues(_s):
+    return _s.sql(f"SELECT ISSUE_PATTERN,OCCURRENCE_COUNT,RECOMMENDED_SOLUTION FROM {DB_DL}.KNOWLEDGE_BASE WHERE ISSUE_TYPE='RECURRING_BUG' ORDER BY OCCURRENCE_COUNT DESC").to_pandas()
+
+@st.cache_data(ttl=300)
+def q_expertise(_s):
+    return _s.sql(f"SELECT kp.RESOURCE_NAME,kp.SKILLS,kp.EXPERIENCE_YEARS,kp.AVG_PROJECT_RATING,kp.CERTIFICATIONS,kp.UNIQUE_SKILLS,rp.STATUS,rp.CURRENT_UTILIZATION FROM {DB_HR}.KNOWLEDGE_PROFILES kp LEFT JOIN {DB_HR}.RESOURCE_PLANNER rp ON kp.RESOURCE_ID=rp.RESOURCE_ID WHERE kp.AVG_PROJECT_RATING>=4.3 ORDER BY kp.AVG_PROJECT_RATING DESC").to_pandas()
+
+@st.cache_data(ttl=300)
+def q_burnout(_s):
+    return _s.sql(f"SELECT rp.RESOURCE_NAME,pm.PROJECT_NAME,pm.CLIENT_NAME,rp.CURRENT_UTILIZATION,rp.ACTUAL_HOURS,rp.CAPACITY_HOURS,rp.SKILLS,rp.BACKUP_RESOURCE,rp.PERFORMANCE_RATING FROM {DB_HR}.RESOURCE_PLANNER rp JOIN {DB_PM}.PROJECT_MASTER pm ON rp.PROJECT_ID=pm.PROJECT_ID WHERE rp.CURRENT_UTILIZATION>=85 AND rp.STATUS='ACTIVE' ORDER BY rp.CURRENT_UTILIZATION DESC").to_pandas()
+
+@st.cache_data(ttl=300)
+def q_bench(_s):
+    return _s.sql(f"SELECT RESOURCE_NAME,SKILLS,BENCH_START_DATE,IS_SHADOW,PERFORMANCE_RATING,PROJECTS_COMPLETED FROM {DB_HR}.RESOURCE_PLANNER WHERE STATUS='BENCH' ORDER BY PERFORMANCE_RATING DESC").to_pandas()
+
+if user_role == "BU Lead":
+    st.header("BU Lead Dashboard")
+    try:
+        k = q_bu_kpis(session).iloc[0]
+        st.markdown('<div class="sect">KEY METRICS</div>', unsafe_allow_html=True)
+        c1, c2, c3 = st.columns(3)
+        with c1: st.metric("Project Health", f"{int(k['GREEN_PROJECTS'])}G / {int(k['AMBER_PROJECTS'])}A / {int(k['RED_PROJECTS'])}R")
+        with c2: st.metric("Milestone Slippage", f"{k['MILESTONE_SLIPPAGE_RATE']}%", delta_color="inverse")
+        with c3: st.metric("Client Sentiment", f"{k['AVG_CLIENT_SENTIMENT']:.1f}/5")
+    except Exception as e: st.warning(f"KPI error: {e}")
+    c1, c2 = st.columns([1, 2])
+    with c1:
+        try:
+            import altair as alt
+            h = q_health(session)
+            st.altair_chart(alt.Chart(h).mark_arc(innerRadius=50).encode(theta="COUNT", color=alt.Color("RAG_STATUS", scale=alt.Scale(domain=['RED','AMBER','GREEN'], range=['#EF4444','#F59E0B',GREEN]))).properties(width=200, height=200), use_container_width=True)
+        except: pass
+    with c2: st.dataframe(q_client_sent(session), use_container_width=True, hide_index=True)
+
+elif user_role == "Architect":
+    st.header("Architect — 5A Plan Analysis")
+    st.markdown('<div class="sect">5A PLAN INPUT</div>', unsafe_allow_html=True)
+    plan = st.text_area("Paste your 5A Plan (Assess, Architect, Accelerate, Assure, Advance)", height=140, key="a5a", placeholder="Paste 5A plan — scope, architecture, tech choices, compliance, milestones...")
+    st.session_state.new_sow = plan
+    if plan:
+        at1, at2, at3, at4, at5, at6 = st.tabs(["Matching Projects", "Client Sentiment", "AI Action Items", "Expert Match", "Technical Reuse", "Expansion Opportunities"])
+        with at1:
+            st.subheader("Top 5 Matching Projects")
+            try:
+                m = q_similar(session, plan)
+                if not m.empty:
+                    c1, c2, c3 = st.columns(3)
+                    c1.metric("Matched", len(m)); c2.metric("Avg NPS", f"{m['NPS_SCORE'].mean():.0f}"); c3.metric("Total Revenue", fmt_cur(m['ANNUAL_REVENUE'].sum()))
+                    for _, r in m.iterrows():
+                        sc = r['SIMILARITY']; sc_c = "hi" if sc > 0.75 else "md" if sc > 0.55 else "lo"
+                        poc = r['POC_NAME'] if r['POC_NAME'] else 'N/A'
+                        p_start = str(r['PROJECT_START'])[:10] if r['PROJECT_START'] else 'N/A'
+                        p_end = str(r['PROJECT_END'])[:10] if r['PROJECT_END'] else 'N/A'
+                        recency = int(r['RECENCY_DAYS']) if r['RECENCY_DAYS'] else 0
+                        rec_label = 'Recent' if recency < 90 else 'Moderate' if recency < 180 else 'Old'
+                        rec_color = GREEN_DEEP if recency < 90 else '#D97706' if recency < 180 else '#EF4444'
+                        st.markdown(f"""<div class="pcard" style="border-left:5px solid {'#EF4444' if r['RAG_STATUS']=='RED' else '#F59E0B' if r['RAG_STATUS']=='AMBER' else GREEN};">
+                        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+                            <div><span style="font-size:16px;font-weight:700;">{r['PROJECT_NAME']}</span> {rag_b(r['RAG_STATUS'])} <span class="badge bg">{r['PROJECT_TIER']}</span>{'<span class="badge br">ESCALATED</span>' if r['ESCALATION_STATUS']=='ACTIVE' else ''}</div>
+                            <span class="{sc_c}" style="font-size:18px;">{sc:.1%}</span></div>
+                        <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-bottom:8px;">
+                            <div class="mini"><div class="mini-label">POC</div><div style="font-size:13px;font-weight:700;">{poc}</div></div>
+                            <div class="mini"><div class="mini-label">START</div><div style="font-size:13px;font-weight:600;">{p_start}</div></div>
+                            <div class="mini"><div class="mini-label">END</div><div style="font-size:13px;font-weight:600;">{p_end}</div></div>
+                            <div class="mini"><div class="mini-label">RECENCY</div><div style="font-size:13px;font-weight:700;color:{rec_color};">{recency}d ({rec_label})</div></div>
+                        </div>
+                        <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-bottom:8px;">
+                            <div><div class="mini-label">BUSINESS CASE</div><small>{r['PROJECT_DESCRIPTION'] or 'N/A'}<br><b>Revenue:</b> {fmt_cur(r['ANNUAL_REVENUE'])} | <b>Profit:</b> {fmt_cur(r['GROSS_PROFIT'])} | <b>Market:</b> {r['MARKET_SHARE_POTENTIAL']:.0%}</small></div>
+                            <div><div class="mini-label">PIPELINE & TECH</div><small><b>Stack:</b> {r['TECH_STACK']}<br><b>Scope:</b> {(r['SOW_TEXT'] or 'N/A')[:180]}{'...' if r['SOW_TEXT'] and len(r['SOW_TEXT'])>180 else ''}</small></div></div>
+                        <div style="background:{GREEN_PALE};padding:8px 12px;border-radius:8px;"><small><b>Client:</b> {r['CLIENT_NAME']} | <b>NPS:</b> {r['NPS_SCORE']} | <b>Rating:</b> {r['WEEKLY_CLIENT_RATING']:.1f}/5</small></div>
+                        </div>""", unsafe_allow_html=True)
+            except Exception as e: st.warning(f"Unavailable: {e}")
+        with at2:
+            st.subheader("Client Sentiment")
+            try:
+                m = q_similar(session, plan)
+                if not m.empty:
+                    all_clients = m['CLIENT_NAME'].unique().tolist()
+                    selected_client = st.selectbox("Filter by Client", ["All"] + all_clients, key="arch_client_filter")
+                    filter_clients = all_clients if selected_client == "All" else [selected_client]
+                    sd = q_client_sent_for(session, filter_clients)
+                    if not sd.empty:
+                        sd["LABEL"] = sd["SENTIMENT_SCORE"].apply(lambda x: "Negative" if x < -0.05 else ("Positive" if x > 0.3 else "Neutral"))
+                        c1, c2, c3 = st.columns(3)
+                        c1.metric("Positive", len(sd[sd["LABEL"]=="Positive"])); c2.metric("Neutral", len(sd[sd["LABEL"]=="Neutral"])); c3.metric("Negative", len(sd[sd["LABEL"]=="Negative"]))
+                        avg = sd.groupby("CLIENT_NAME")["SENTIMENT_SCORE"].mean().reset_index(); avg.columns = ["Client","Avg Sentiment"]
+                        st.bar_chart(avg.set_index("Client"))
+                        st.dataframe(sd[["CLIENT_NAME","CALL_DATE","SENTIMENT_SCORE","LABEL","INSIGHT_TEXT"]], hide_index=True, use_container_width=True)
+                        neg_insights = sd[sd["LABEL"]=="Negative"]
+                        if not neg_insights.empty:
+                            st.markdown('<div class="sect">NEGATIVE SENTIMENT — ROOT CAUSE ANALYSIS & ACTIONS</div>', unsafe_allow_html=True)
+                            ex = q_expert_match(session, plan)
+                            neg_projs = m[m["CLIENT_NAME"].isin(neg_insights["CLIENT_NAME"].unique().tolist())]
+                            for _, ni_row in neg_insights.iterrows():
+                                insight = str(ni_row.get("INSIGHT_TEXT", ""))
+                                cli = ni_row["CLIENT_NAME"]
+                                il = insight.lower()
+                                actions = []
+                                if any(kw in il for kw in ["skill", "resource", "expertise", "capability", "qualified", "experience", "knowledge gap", "wrong resource", "not skilled", "competenc", "staffing", "team composition"]):
+                                    proj_row = neg_projs[neg_projs["CLIENT_NAME"]==cli]
+                                    if not proj_row.empty and not ex.empty:
+                                        proj_tech = str(proj_row.iloc[0].get("TECH_STACK", ""))
+                                        mismatched = []
+                                        for _, er in ex.head(5).iterrows():
+                                            r_skills = str(er.get("SKILLS", "")).upper()
+                                            if proj_tech and not any(t.strip().upper() in r_skills for t in proj_tech.split(",")):
+                                                mismatched.append(er["RESOURCE_NAME"])
+                                        if mismatched:
+                                            actions.append(("br", "SKILL MISMATCH", f"Reach out to RM for resource realignment. Mismatched: {', '.join(mismatched)}. Required stack: {proj_tech}"))
+                                        else:
+                                            actions.append(("ba", "SKILL PERCEPTION", "Skills appear aligned but client perceives a gap. Schedule skill demo / knowledge session with client."))
+                                    else:
+                                        actions.append(("br", "RESOURCE GAP", "Reach out to RM to review resource assignments and skill alignment."))
+                                if any(kw in il for kw in ["delay", "late", "timeline", "deadline", "behind schedule", "slow", "waiting", "overdue", "slippage", "missed date", "not on time"]):
+                                    actions.append(("br", "DELIVERY DELAY", "Escalate to PM for timeline review. Assess SPI and re-baseline schedule if needed. Communicate revised plan to client."))
+                                if any(kw in il for kw in ["communication", "responsive", "update", "transparency", "inform", "feedback", "response time", "not heard", "no reply", "radio silence", "status update"]):
+                                    actions.append(("ba", "COMMUNICATION", "Schedule governance call with CSM. Establish regular status cadence and clear escalation path with client."))
+                                if any(kw in il for kw in ["quality", "bug", "defect", "error", "issue", "broken", "not working", "regression", "crash", "performance", "outage", "downtime"]):
+                                    actions.append(("br", "QUALITY / TECHNICAL", "Initiate code review / architecture audit. Engage tech lead for root cause analysis. Set up defect triage cadence."))
+                                if any(kw in il for kw in ["scope", "requirement", "change request", "additional", "not in scope", "expanding", "feature creep", "out of scope", "cr ", "change order"]):
+                                    actions.append(("ba", "SCOPE CREEP", "Review SOW alignment with PM and client. Document scope changes formally via CR process. Assess impact on timeline and cost."))
+                                if any(kw in il for kw in ["cost", "billing", "invoice", "expensive", "budget", "overcharge", "pricing", "rate", "over budget"]):
+                                    actions.append(("ba", "BILLING / COST", "Review billing with Finance. Prepare cost breakdown and justification for client discussion."))
+                                if any(kw in il for kw in ["turnover", "attrition", "leaving", "replacement", "transition", "handover", "resign", "new person"]):
+                                    actions.append(("br", "ATTRITION RISK", "Reach out to RM for immediate backup resource. Initiate knowledge transfer and shadow plan. Notify PM of continuity risk."))
+                                if not actions:
+                                    actions.append(("ba", "NEEDS REVIEW", "Investigate further. Schedule 1-on-1 with client stakeholder to understand concerns and determine corrective action."))
+                                actions_html = "".join([f'<div style="margin:4px 0;"><span class="badge {a[0]}">{a[1]}</span> <small>{a[2]}</small></div>' for a in actions])
+                                st.markdown(f'<div class="card" style="border-left:4px solid #EF4444;"><b>{cli}</b> — <span class="lo">Negative Sentiment ({ni_row["SENTIMENT_SCORE"]:.2f})</span><br><small style="color:{TEXT_MID};margin:6px 0;display:block;font-style:italic;">"{insight[:350]}"</small>{actions_html}</div>', unsafe_allow_html=True)
+            except Exception as e: st.warning(f"Unavailable: {e}")
+        with at3:
+            st.subheader("AI Action Items — Architecture")
+            try:
+                m = q_similar(session, plan); ex = q_expert_match(session, plan)
+                bench_ex = ex[ex['STATUS']=='BENCH'] if not ex.empty else pd.DataFrame()
+                c1, c2, c3 = st.columns(3)
+                c1.metric("Matched Experts", len(ex) if not ex.empty else 0); c2.metric("On Bench", len(bench_ex)); c3.metric("High Util", len(ex[ex['CURRENT_UTILIZATION']>=85]) if not ex.empty and 'CURRENT_UTILIZATION' in ex.columns else 0)
+                if not bench_ex.empty:
+                    st.markdown("#### Bench Experts — Available Now")
+                    for _, r in bench_ex.iterrows():
+                        st.markdown(f'<div class="card"><b>{r["RESOURCE_NAME"]}</b> <span class="badge bb">BENCH</span> <span class="hi" style="float:right;">Match: {r["FIT_SCORE"]:.1%}</span><br><small><b>Skills:</b> {r["SKILLS"]} | <b>Rating:</b> {r["AVG_PROJECT_RATING"]:.2f}/5</small></div>', unsafe_allow_html=True)
+                if st.button("Generate AI Action Items", key="a_ai"):
+                    with st.spinner("Generating..."):
+                        resp = ai_gen("You are a Solutions Architect. Generate STRUCTURED architecture-focused action items:\n1) Expert matching — best-fit resources for the tech stack and architecture needs\n2) Reusable components and design patterns from similar past projects\n3) Technical risks, architecture gaps, and mitigation strategies\n4) Tech stack compatibility assessment and recommendations\n5) Non-functional requirements — scalability, security, performance considerations\nBe specific with project names, components, and technical details.", f"5A Plan:\n{plan[:500]}\n\nProjects:\n{m.to_string(index=False) if not m.empty else 'None'}\n\nExperts:\n{ex.to_string(index=False) if not ex.empty else 'None'}")
+                        st.markdown('<div class="ai-box">', unsafe_allow_html=True); st.markdown("#### Action Items"); st.markdown(resp); st.markdown('</div>', unsafe_allow_html=True)
+                st.divider()
+                tgt = st.selectbox("Draft email to", ["Resource Manager", "Customer Success Manager", "Both RM & CSM"], key="a_tgt")
+                if st.button("Draft Email", key="a_em"):
+                    with st.spinner("Drafting..."):
+                        email = ai_gen(f"Draft professional email from Architect to {tgt}. Include subject line. Cover: project findings, resource needs, expansion, risks.", f"5A Plan:\n{plan[:300]}\n\nProjects:\n{m.to_string(index=False) if not m.empty else 'None'}\n\nExperts:\n{ex.to_string(index=False) if not ex.empty else 'None'}")
+                        st.markdown(f"#### Email to {tgt}"); st.markdown(f'<div class="email-box">{email}</div>', unsafe_allow_html=True)
+            except Exception as e: st.warning(f"Unavailable: {e}")
+        with at4:
+            st.subheader("Expert Match")
+            try:
+                ex = q_expert_match(session, plan)
+                if not ex.empty:
+                    for _, r in ex.iterrows():
+                        sc = r['FIT_SCORE']; sc_c = "hi" if sc > 0.75 else "md" if sc > 0.55 else "lo"
+                        sb = '<span class="badge bb">BENCH</span>' if r['STATUS']=='BENCH' else ('<span class="badge br">HIGH UTIL</span>' if r['CURRENT_UTILIZATION'] and r['CURRENT_UTILIZATION']>=85 else '<span class="badge bg">AVAILABLE</span>')
+                        sh = ' <span class="badge ba">SHADOW</span>' if r['IS_SHADOW'] else ''
+                        st.markdown(f'<div class="ecard"><b>{r["RESOURCE_NAME"]}</b> {sb}{sh} <span class="{sc_c}" style="float:right;font-size:15px;">{sc:.1%}</span><br><small><b>Skills:</b> {r["SKILLS"]}<br><b>Exp:</b> {r["EXPERIENCE_YEARS"]}yrs | <b>Rating:</b> {r["AVG_PROJECT_RATING"]:.2f}/5 | <b>Certs:</b> {r["CERTIFICATIONS"] or "N/A"}</small>{"<br><small><b>Unique:</b> " + str(r["UNIQUE_SKILLS"]) + "</small>" if r["UNIQUE_SKILLS"] else ""}</div>', unsafe_allow_html=True)
+            except Exception as e: st.warning(f"Unavailable: {e}")
+        with at5:
+            c1, c2 = st.columns(2)
+            with c1:
+                st.markdown("#### Reusable Components (with POC)")
+                try:
+                    comp_poc = q_components_with_poc(session)
+                    st.dataframe(comp_poc, use_container_width=True, hide_index=True)
+                except:
+                    st.dataframe(q_components(session), use_container_width=True, hide_index=True)
+            with c2: st.markdown("#### Technical Debt"); st.dataframe(q_tech_debt(session), use_container_width=True, hide_index=True)
+        with at6:
+            st.subheader("Expansion Opportunities — New Use Cases & Resource Assignments")
+            try:
+                ed = q_expansion(session)
+                if not ed.empty:
+                    projects_list = ed['PROJECT_NAME'].unique().tolist()
+                    for proj in projects_list:
+                        proj_data = ed[ed['PROJECT_NAME']==proj]
+                        row = proj_data.iloc[0]
+                        resources = proj_data[['RESOURCE_NAME','SKILLS','ROLE','RESOURCE_STATUS']].dropna(subset=['RESOURCE_NAME'])
+                        st.markdown(f'<div class="pcard"><div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;"><div><span style="font-size:16px;font-weight:700;">{row["PROJECT_NAME"]}</span> {rag_b(row["RAG_STATUS"])} <span class="badge bg">{row["PROJECT_TIER"]}</span></div><span style="color:{TEXT_LIGHT};">{row["CLIENT_NAME"]}</span></div><div class="mini-label">TECH STACK</div><small>{row["TECH_STACK"]}</small><br><div class="mini-label" style="margin-top:8px;">PROJECT SCOPE</div><small>{(str(row["SOW_TEXT"]) if row["SOW_TEXT"] else "N/A")[:200]}</small>', unsafe_allow_html=True)
+                        if not resources.empty:
+                            st.markdown('<div class="mini-label" style="margin-top:8px;">CURRENT RESOURCES</div>', unsafe_allow_html=True)
+                            for _, res in resources.iterrows():
+                                res_badge = '<span class="badge bb">BENCH</span>' if res['RESOURCE_STATUS']=='BENCH' else '<span class="badge bg">ACTIVE</span>'
+                                st.markdown(f'<small>{res["RESOURCE_NAME"]} ({res["ROLE"]}) — {res["SKILLS"]} {res_badge}</small><br>', unsafe_allow_html=True)
+                        st.markdown('</div>', unsafe_allow_html=True)
+                    if st.button("Generate Use Case & Resource Action Items", key="arch_exp_ai"):
+                        with st.spinner("Generating..."):
+                            resp = ai_gen("You are a Solutions Architect. For each project, identify:\n1) New use cases that can be proposed based on current tech stack and scope\n2) Resource assignment opportunities for new use cases\n3) Skill gaps to fill\n4) Specific action items with timelines\nDo NOT focus on revenue. Focus on capabilities, tech extensions, and team leveraging.", f"5A Plan:\n{plan[:400]}\n\nProjects:\n{ed.to_string(index=False)}")
+                            st.markdown('<div class="ai-box">', unsafe_allow_html=True); st.markdown("#### Use Case & Resource Action Items"); st.markdown(resp); st.markdown('</div>', unsafe_allow_html=True)
+                else: st.info("No expansion-ready projects found.")
+            except Exception as e: st.warning(f"Unavailable: {e}")
+    else:
+        st.info("Paste your 5A Plan above to unlock project matching, sentiment analysis, expert matching, and AI action items.")
+
+elif user_role == "Resource Manager":
+    st.header("Resource Manager Dashboard")
+    st.markdown('<div class="sect">RESOURCE KPIs</div>', unsafe_allow_html=True)
+    try:
+        k = q_rm_kpis(session).iloc[0]
+        c1,c2,c3,c4,c5 = st.columns(5)
+        with c1: st.metric("On Bench", int(k['BENCH_COUNT']))
+        with c2: ab = k['AVG_BENCH_DAYS'] or 0; st.metric("Avg Bench Days", f"{ab:.0f}", delta="Critical" if ab>30 else "OK", delta_color="inverse" if ab>30 else "normal")
+        with c3: st.metric("Shadow Ratio", f"{k['SHADOW_RATIO']:.1f}%")
+        with c4: st.metric("Avg Performance", f"{k['AVG_PERFORMANCE']:.2f}/5")
+        with c5: vc = q_vacation(session); cr = len(vc[vc['IMPACT_LEVEL']=='CRITICAL']) if not vc.empty else 0; st.metric("Leave Conflicts", cr, delta="Alert!" if cr>0 else "Clear", delta_color="inverse" if cr>0 else "normal")
+    except Exception as e: st.warning(f"KPI error: {e}")
+    t1,t2,t3,t4,t5,t6,t7 = st.tabs(["Skill Match","Bench Aging","Vacation Risk","Skill Scarcity","Track Record","Allocation","Burnout"])
+    with t1:
+        st.subheader("Skill Match Score")
+        sw = st.session_state.new_sow or st.text_area("Paste SOW/Requirements", height=100, key="rm_sow")
+        if sw:
+            try:
+                for _, r in q_skill_match(session, sw).iterrows():
+                    sc = r['FIT_SCORE']; sc_c = "hi" if sc>0.75 else "md" if sc>0.55 else "lo"
+                    av = "AVAILABLE" if r['STATUS']=='BENCH' else "ASSIGNED" if r['CURRENT_UTILIZATION'] and r['CURRENT_UTILIZATION']>=80 else "PARTIAL"
+                    av_c = "hi" if av=="AVAILABLE" else "lo" if av=="ASSIGNED" else "md"
+                    st.markdown(f'<div class="card"><b>{r["RESOURCE_NAME"]}</b><span class="{sc_c}" style="float:right">Match: {sc:.1%}</span><br><small><b>Skills:</b> {r["SKILLS"]}<br><b>Exp:</b> {r["EXPERIENCE_YEARS"]}yrs | <b>Rating:</b> {r["AVG_PROJECT_RATING"]:.2f}/5 | <b>Avail:</b> <span class="{av_c}">{av}</span></small></div>', unsafe_allow_html=True)
+            except Exception as e: st.warning(f"Unavailable: {e}")
+        else: st.info("Enter SOW text above or paste 5A Plan in Architect tab")
+    with t2:
+        try:
+            b = q_bench_aging(session)
+            if not b.empty:
+                c1,c2,c3 = st.columns(3); c1.metric("Critical(>60d)",len(b[b['STATUS']=='CRITICAL'])); c2.metric("Warning(30-60d)",len(b[b['STATUS']=='WARNING'])); c3.metric("Normal(<30d)",len(b[b['STATUS']=='NORMAL']))
+                if "bench_action_idx" not in st.session_state:
+                    st.session_state.bench_action_idx = None
+                for idx, r in b.iterrows():
+                    status = r['STATUS']
+                    s_color = "#EF4444" if status == "CRITICAL" else "#F59E0B" if status == "WARNING" else GREEN
+                    s_badge = "br" if status == "CRITICAL" else "ba" if status == "WARNING" else "bg"
+                    col1, col2 = st.columns([5, 1])
+                    with col1:
+                        st.markdown(f'<div class="card" style="border-left:4px solid {s_color};"><b>{r["RESOURCE_NAME"]}</b> <span class="badge {s_badge}">{status}</span> <span style="float:right;font-weight:700;color:{s_color};">{r["DAYS_ON_BENCH"]}d on bench</span><br><small><b>Skills:</b> {r["SKILLS"]} | <b>Role:</b> {r["RESOURCE_ROLE_TYPE"]}<br><b>Bench Since:</b> {r["BENCH_START_DATE"]} | <b>Last Project:</b> {r["LAST_PROJECT_END_DATE"]}</small></div>', unsafe_allow_html=True)
+                    with col2:
+                        if st.button("Take Action", key=f"bench_act_{idx}"):
+                            st.session_state.bench_action_idx = idx
+                    if st.session_state.bench_action_idx == idx:
+                        with st.spinner("Generating action plan..."):
+                            action_resp = ai_gen("You are an RM. For this bench resource, provide a concise action plan:\n1) Best-fit project assignment based on their skills\n2) Upskilling recommendation if gaps exist\n3) Shadow opportunity on active projects\n4) Timeline for action (immediate/this week/this sprint)\nBe specific and actionable.", f"Resource: {r['RESOURCE_NAME']}\nSkills: {r['SKILLS']}\nRole: {r['RESOURCE_ROLE_TYPE']}\nDays on Bench: {r['DAYS_ON_BENCH']}\nStatus: {status}")
+                            st.markdown(f'<div class="ai-box"><b>Action Plan for {r["RESOURCE_NAME"]}</b><br>{action_resp}</div>', unsafe_allow_html=True)
+            else: st.success("No resources on bench!")
+        except Exception as e: st.warning(f"Unavailable: {e}")
+    with t3:
+        try:
+            im = q_vacation(session)
+            if not im.empty:
+                st.markdown(f'<div class="info-tip"><small style="color:{TEXT_LIGHT};">Showing only leave periods &gt; 5 days that overlap with critical milestones in the next 60 days.</small></div>', unsafe_allow_html=True)
+                c1,c2,c3 = st.columns(3)
+                cv = len(im[im['IMPACT_LEVEL']=='CRITICAL'])
+                with c1:
+                    if cv>0: st.error(f"{cv} CRITICAL")
+                    else: st.success("No Critical")
+                with c2: st.metric("High",len(im[im['IMPACT_LEVEL']=='HIGH']))
+                with c3: st.metric("Medium",len(im[im['IMPACT_LEVEL']=='MEDIUM']))
+                st.dataframe(im, use_container_width=True, hide_index=True, column_config={"IMPACT_SCORE": st.column_config.ProgressColumn(min_value=0,max_value=100,format="%d"), "LEAVE_DAYS": st.column_config.NumberColumn(format="%d days")})
+                st.markdown('<div class="sect">RECOMMENDED ACTIONS</div>', unsafe_allow_html=True)
+                for _, v in im.iterrows():
+                    impact = v['IMPACT_LEVEL']
+                    if impact == 'CRITICAL':
+                        action = f"Immediately assign backup for <b>{v['RESOURCE_NAME']}</b> on <b>{v['PROJECT_NAME']}</b>. Milestone <b>{v['MILESTONE_NAME']}</b> ({v['MILESTONE_DATE']}) at risk during {v['LEAVE_DAYS']}-day leave ({v['LEAVE_START']} to {v['LEAVE_END']}). Escalate to PM."
+                    elif impact == 'HIGH':
+                        action = f"Plan knowledge transfer for <b>{v['RESOURCE_NAME']}</b> before leave. Ensure <b>{v['MILESTONE_NAME']}</b> deliverables pre-completed or delegated on <b>{v['PROJECT_NAME']}</b>."
+                    else:
+                        action = f"Monitor <b>{v['RESOURCE_NAME']}</b> leave overlap with <b>{v['MILESTONE_NAME']}</b> on <b>{v['PROJECT_NAME']}</b>. Confirm deliverables on track before leave."
+                    badge_cls = "br" if impact == "CRITICAL" else "ba" if impact == "HIGH" else "bg"
+                    st.markdown(f'<div class="card" style="border-left:4px solid {"#EF4444" if impact=="CRITICAL" else "#F59E0B" if impact=="HIGH" else GREEN};"><span class="badge {badge_cls}">{impact}</span> {action}</div>', unsafe_allow_html=True)
+            else: st.success("No leave conflicts (>5 days) in next 60 days!")
+        except Exception as e: st.warning(f"Unavailable: {e}")
+    with t4:
+        try:
+            sc = q_scarcity(session); st.dataframe(sc, use_container_width=True, hide_index=True, column_config={"SCARCITY_INDEX": st.column_config.ProgressColumn(min_value=0,max_value=5,format="%.2f"),"GAP": st.column_config.NumberColumn(format="+%d")})
+            st.subheader("Unique Skills"); st.dataframe(q_unique_skills(session), use_container_width=True, hide_index=True)
+        except Exception as e: st.warning(f"Unavailable: {e}")
+    with t5:
+        st.markdown(f'<div class="info-tip"><small style="color:{TEXT_LIGHT};line-height:1.6;"><b>Projects Completed</b> = Total number of projects this resource has successfully delivered end-to-end (from assignment through go-live/closure).</small></div>', unsafe_allow_html=True)
+        mr = st.slider("Min Rating", 3.0, 5.0, 4.0, 0.1)
+        try:
+            for _, r in q_evidence(session, mr).iterrows():
+                st.markdown(f'<div class="ecard"><b>{r["RESOURCE_NAME"]}</b> — <span class="hi">{r["AVG_PROJECT_RATING"]:.2f}/5</span><br><small><b>Skills:</b> {r["SKILLS"]}<br><b>Projects:</b> {r["PAST_PROJECTS_LIST"]}<br><b>Completed:</b> {r["PROJECTS_COMPLETED"]} projects<br><b>Certs:</b> {r["CERTIFICATIONS"] or "N/A"}</small>{"<br><small><b>Unique:</b> " + str(r["UNIQUE_SKILLS"]) + "</small>" if r["UNIQUE_SKILLS"] else ""}</div>', unsafe_allow_html=True)
+        except Exception as e: st.warning(f"Unavailable: {e}")
+    with t6:
+        try:
+            rt = q_shadow_ratio(session); st.dataframe(rt, use_container_width=True, hide_index=True, column_config={"AVG_UTILIZATION": st.column_config.ProgressColumn(min_value=0,max_value=100,format="%.0f%%")})
+            ts = rt['SHADOW_COUNT'].sum() if not rt.empty else 0; tt = rt['COUNT'].sum() if not rt.empty else 1; sp = (ts/tt)*100
+            c1,c2 = st.columns(2); c1.metric("Shadow Ratio", f"{sp:.1f}%", delta="Healthy" if sp<20 else "Review", delta_color="normal" if sp<20 else "inverse"); c2.metric("Billable", f"{tt-ts}")
+            import altair as alt
+            cd = rt[['RESOURCE_ROLE_TYPE','SHADOW_COUNT','BILLABLE_COUNT']].melt(id_vars=['RESOURCE_ROLE_TYPE'])
+            st.altair_chart(alt.Chart(cd).mark_bar(cornerRadiusTopLeft=4,cornerRadiusTopRight=4).encode(x='RESOURCE_ROLE_TYPE:N',y='value:Q',color=alt.Color('variable:N',scale=alt.Scale(domain=['BILLABLE_COUNT','SHADOW_COUNT'],range=[GREEN,'#F59E0B']))).properties(height=200), use_container_width=True)
+        except Exception as e: st.warning(f"Unavailable: {e}")
+    with t7:
+        try:
+            bd = q_burnout(session); be = q_bench(session)
+            if not bd.empty:
+                c1,c2,c3 = st.columns(3); c1.metric("At-Risk",len(bd)); c2.metric("Bench Available",len(be)); c3.metric("Critical(>95%)",len(bd[bd["CURRENT_UTILIZATION"]>=95]))
+                st.dataframe(bd, hide_index=True, use_container_width=True, column_config={"CURRENT_UTILIZATION": st.column_config.ProgressColumn("Util%",min_value=0,max_value=100,format="%.0f%%")})
+                st.markdown("#### Bench Resources"); st.dataframe(be, hide_index=True, use_container_width=True)
+                if st.button("AI Resource Matching", key="rm_ai"):
+                    with st.spinner("Matching..."): resp = ai_gen("Match overloaded resources with bench by skills. For each: 1) Best match 2) Skill overlap 3) Onboarding plan 4) Risk.", f"Overloaded:\n{bd.to_string(index=False)}\n\nBench:\n{be.to_string(index=False)}"); st.markdown('<div class="ai-box">', unsafe_allow_html=True); st.markdown("#### AI Matching"); st.markdown(resp); st.markdown('</div>', unsafe_allow_html=True)
+                st.divider(); sr = st.selectbox("Resource for email", bd["RESOURCE_NAME"].unique(), key="rm_r")
+                if st.button("Draft Emails", key="rm_em"):
+                    with st.spinner("Drafting..."): email = ai_gen("Draft TWO emails from RM:\nA) To overloaded resource — supportive\nB) To shadow — onboarding\nInclude subject lines.", f"Overloaded:\n{bd[bd['RESOURCE_NAME']==sr].to_string(index=False)}\n\nBench:\n{be.to_string(index=False)}"); st.markdown(f'<div class="email-box">{email}</div>', unsafe_allow_html=True)
+            else: st.success("No burnout risk.")
+        except Exception as e: st.warning(f"Unavailable: {e}")
+
+elif user_role == "Project Manager":
+    st.header("Project Manager Dashboard")
+    try:
+        k = q_pm_kpis(session, global_search).iloc[0]
+        st.markdown('<div class="sect">PROJECT KPIs</div>', unsafe_allow_html=True)
+        c1,c2,c3,c4 = st.columns(4)
+        with c1: sv = k['AVG_SPI']; sl = "Ahead" if sv and sv>=1 else "Behind" if sv and sv<0.9 else "On Track"; st.metric("Avg SPI", f"{sv:.2f}" if sv else "N/A", delta=sl, delta_color="normal" if sv and sv>=0.9 else "inverse")
+        with c2: scv = k['AVG_SCOPE_CREEP']; scl = "Healthy" if scv and scv<=10 else "Warning" if scv and scv<=20 else "Critical"; st.metric("Scope Creep", f"{scv:.1f}%" if scv else "0%", delta=scl, delta_color="normal" if scv and scv<=10 else "inverse")
+        with c3: st.metric("At Risk (RED)", int(k['RED_PROJECTS']))
+        with c4:
+            stv = k['AVG_SENTIMENT']
+            if stv: stl = "Positive" if stv>=4.0 else "Neutral" if stv>=3.0 else "Negative"; st.metric("Sentiment", f"{stv:.1f}/5", delta=stl, delta_color="normal" if stv>=3.5 else "inverse")
+            else: st.metric("Sentiment", "N/A")
+    except: pass
+    pt1,pt2,pt3 = st.tabs(["Project Summary","SPI & Scope Creep","Active Tasks & RAID"])
+    with pt1:
+        st.subheader("Project Overview")
+        try:
+            ov = q_proj_overview(session, global_search)
+            if not ov.empty:
+                for _, p in ov.iterrows():
+                    rag = p['RAG_STATUS']; bc = "#EF4444" if rag=="RED" else "#F59E0B" if rag=="AMBER" else GREEN
+                    spi = p['SPI']; sc = p['SCOPE_CREEP_PCT']; rt = p['WEEKLY_CLIENT_RATING']
+                    stg = "Positive" if rt>=4.0 else "Neutral" if rt>=3.0 else "Negative"
+                    stc = GREEN_DEEP if rt>=4.0 else "#D97706" if rt>=3.0 else "#EF4444"
+                    ml = f"{p['DELAYED_MILESTONES']}/{p['TOTAL_MILESTONES']} delayed" if p['TOTAL_MILESTONES'] else "N/A"
+                    st.markdown(f"""<div class="pcard" style="border-left:5px solid {bc};">
+                    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+                        <div><span style="font-size:16px;font-weight:700;">{p['PROJECT_NAME']}</span> {rag_b(rag)} <span class="badge bg">{p['PROJECT_TIER']}</span>{'<span class="badge br">ESCALATED</span>' if p['ESCALATION_STATUS']=='ACTIVE' else ''}</div>
+                        <span style="color:{TEXT_LIGHT};font-size:13px;">{p['CLIENT_NAME']}</span></div>
+                    <div style="display:grid;grid-template-columns:repeat(5,1fr);gap:10px;">
+                        <div class="mini"><div class="mini-label">SPI</div><div class="mini-val" style="color:{'#EF4444' if spi<0.9 else GREEN_DEEP if spi>=1 else '#D97706'};">{spi:.2f}</div></div>
+                        <div class="mini"><div class="mini-label">SCOPE CREEP</div><div class="mini-val" style="color:{'#EF4444' if sc>20 else GREEN_DEEP if sc<=10 else '#D97706'};">{sc:.0f}%</div></div>
+                        <div class="mini"><div class="mini-label">TASKS</div><div class="mini-val">{p['CURRENT_TASKS']}<span style="font-size:12px;color:{TEXT_LIGHT};">/{p['ORIGINAL_TASKS']}</span></div></div>
+                        <div class="mini"><div class="mini-label">MILESTONES</div><div class="mini-val" style="font-size:14px;color:{'#EF4444' if p['DELAYED_MILESTONES'] and p['DELAYED_MILESTONES']>0 else GREEN_DEEP};">{ml}</div></div>
+                        <div class="mini"><div class="mini-label">SENTIMENT</div><div class="mini-val" style="font-size:16px;color:{stc};">{rt:.1f} <span style="font-size:11px;">{stg}</span></div></div>
+                    </div></div>""", unsafe_allow_html=True)
+        except Exception as e: st.warning(f"Unavailable: {e}")
+        st.markdown("---")
+        st.subheader("Weekly Summary")
+        proj = st.selectbox("Project", ["Project Alpha","Project Beta","Project Gamma","Project Theta","Project Delta"])
+        if st.button("Generate AI Summary", key="pm_sum"):
+            with st.spinner("Summarizing..."):
+                js = q_summarize(session, proj)
+                try: pd2 = session.sql(f"SELECT PROJECT_NAME,CLIENT_NAME,RAG_STATUS,WEEKLY_CLIENT_RATING,NPS_SCORE,EARNED_VALUE,PLANNED_VALUE,CURRENT_TASKS,ORIGINAL_TASKS,ESCALATION_STATUS,DELAYED_MILESTONES,TOTAL_MILESTONES FROM {DB_PM}.PROJECT_MASTER WHERE PROJECT_NAME='{proj.replace(chr(39),chr(39)+chr(39))}'").to_pandas(); ps = pd2.to_string(index=False)
+                except: ps = "N/A"
+                resp = ai_gen("Generate concise weekly project summary: 1) Health & RAG 2) SPI analysis 3) Scope status 4) Key risks from JIRA 5) Client sentiment (positive/negative/neutral with reasoning) 6) Next week actions.", f"Project: {proj}\n\nMetrics:\n{ps}\n\nJIRA:\n{js}")
+                st.markdown('<div class="ai-box">', unsafe_allow_html=True); st.markdown(f"#### {proj} — Weekly Summary"); st.markdown(resp); st.markdown('</div>', unsafe_allow_html=True)
+    with pt2:
+        st.subheader("Schedule Performance Index (SPI)")
+        st.markdown(f'<div class="info-tip"><small style="color:{TEXT_LIGHT};line-height:1.6;"><b>SPI</b> = Earned Value / Planned Value. <b>1.0</b> = on schedule. <b>&gt;1.0</b> = ahead. <b style="color:#EF4444;">&lt;0.9 = significantly behind</b> — needs immediate attention.</small></div>', unsafe_allow_html=True)
+        try:
+            import altair as alt
+            spi_data = q_spi(session, global_search)
+            if not spi_data.empty:
+                st.markdown("#### SPI Timeline Chart")
+                spi_data['SPI_COLOR'] = spi_data['SPI'].apply(lambda x: 'Behind' if x < 0.9 else 'At Risk' if x < 1.0 else 'On Track')
+                chart = alt.Chart(spi_data).mark_bar(cornerRadiusTopLeft=4,cornerRadiusTopRight=4).encode(
+                    x=alt.X('PROJECT_NAME:N', sort='-y', title='Project'),
+                    y=alt.Y('SPI:Q', title='SPI Value', scale=alt.Scale(domain=[0, max(1.5, spi_data['SPI'].max() + 0.1)])),
+                    color=alt.Color('SPI_COLOR:N', scale=alt.Scale(domain=['Behind','At Risk','On Track'], range=['#EF4444','#F59E0B',GREEN]), title='Status')
+                ).properties(height=280)
+                rule = alt.Chart(pd.DataFrame({'y': [1.0]})).mark_rule(color='#374151', strokeDash=[4,4], strokeWidth=2).encode(y='y:Q')
+                st.altair_chart(chart + rule, use_container_width=True)
+            for _, r in spi_data.iterrows():
+                spi = r['SPI']
+                if spi < 0.9: bg="#FFF5F5"; bd="#EF4444"; vs="font-size:22px;font-weight:900;color:#EF4444;"; ns="font-weight:800;color:#DC2626;"; lb="BEHIND"; lc="#EF4444"
+                elif spi < 1.0: bg="#FFFBEB"; bd="#F59E0B"; vs="font-size:22px;font-weight:700;color:#D97706;"; ns="font-weight:600;color:#92400E;"; lb="AT RISK"; lc="#F59E0B"
+                else: bg=GREEN_LIGHT; bd=GREEN; vs=f"font-size:22px;font-weight:700;color:{GREEN_DEEP};"; ns=f"font-weight:600;color:{GREEN_DEEP};"; lb="ON TRACK"; lc=GREEN
+                st.markdown(f'<div class="spi-row" style="background:{bg};border-left:5px solid {bd};"><div><span style="{ns}">{r["PROJECT_NAME"]}</span> <span style="background:{lc};color:white;padding:2px 8px;border-radius:12px;font-size:10px;font-weight:700;">{lb}</span><br><small style="color:{TEXT_LIGHT};">{r["CLIENT_NAME"]} &bull; EV: {fmt_cur(r["EARNED_VALUE"])} / PV: {fmt_cur(r["PLANNED_VALUE"])}</small></div><div style="{vs}">{spi:.2f}</div></div>', unsafe_allow_html=True)
+        except Exception as e: st.warning(f"Unavailable: {e}")
+        st.markdown("---")
+        st.subheader("Scope Creep Analysis")
+        st.markdown(f'<div class="info-tip"><small style="color:{TEXT_LIGHT};line-height:1.6;"><b>Scope Creep</b> = (Current - Original Tasks) / Original x 100. <b>&le;10%</b> healthy. <b>10-20%</b> monitor. <b style="color:#EF4444;">&gt;20% = critical</b> — uncontrolled expansion.</small></div>', unsafe_allow_html=True)
+        try:
+            for _, r in q_scope(session, global_search).iterrows():
+                pct = r['SCOPE_CREEP_PCT'] or 0
+                if pct > 20: bg="#FFF5F5"; bd="#EF4444"; vs="font-size:22px;font-weight:900;color:#EF4444;"; ns="font-weight:800;color:#DC2626;"; lb="CRITICAL"; lc="#EF4444"
+                elif pct > 10: bg="#FFFBEB"; bd="#F59E0B"; vs="font-size:22px;font-weight:700;color:#D97706;"; ns="font-weight:600;color:#92400E;"; lb="WARNING"; lc="#F59E0B"
+                else: bg=GREEN_LIGHT; bd=GREEN; vs=f"font-size:22px;font-weight:700;color:{GREEN_DEEP};"; ns=f"font-weight:600;color:{GREEN_DEEP};"; lb="HEALTHY"; lc=GREEN
+                st.markdown(f'<div class="spi-row" style="background:{bg};border-left:5px solid {bd};"><div><span style="{ns}">{r["PROJECT_NAME"]}</span> <span style="background:{lc};color:white;padding:2px 8px;border-radius:12px;font-size:10px;font-weight:700;">{lb}</span><br><small style="color:{TEXT_LIGHT};">Tasks: {r["CURRENT_TASKS"]} (was {r["ORIGINAL_TASKS"]})</small></div><div style="{vs}">{pct:.1f}%</div></div>', unsafe_allow_html=True)
+        except Exception as e: st.warning(f"Unavailable: {e}")
+    with pt3:
+        st.subheader("Active Tasks & RAID")
+        try:
+            tk = q_tasks(session, global_search)
+            if not tk.empty:
+                c1,c2,c3,c4 = st.columns(4)
+                c1.metric("Open Items", len(tk)); c2.metric("In Progress", len(tk[tk['STATUS']=='IN_PROGRESS']))
+                cr = len(tk[tk['CRITICALITY']=='CRITICAL']); c3.metric("Critical", cr, delta="Alert!" if cr>0 else None, delta_color="inverse" if cr>0 else "normal"); c4.metric("High", len(tk[tk['CRITICALITY']=='HIGH']))
+                st.markdown("#### By Assignee")
+                oc = tk.groupby('OWNER').agg(TASKS=('OWNER','count'),CRITICAL=('CRITICALITY',lambda x:(x=='CRITICAL').sum()),HIGH=('CRITICALITY',lambda x:(x=='HIGH').sum())).reset_index().sort_values('TASKS',ascending=False)
+                for _, o in oc.iterrows():
+                    ct = f' <span class="badge br">{int(o["CRITICAL"])} CRIT</span>' if o['CRITICAL']>0 else ''
+                    ht = f' <span class="badge ba">{int(o["HIGH"])} HIGH</span>' if o['HIGH']>0 else ''
+                    st.markdown(f'<div class="card"><b>{o["OWNER"]}</b> — {int(o["TASKS"])} items{ct}{ht}</div>', unsafe_allow_html=True)
+                st.markdown("#### Details")
+                for _, t in tk.iterrows():
+                    cl = t['CRITICALITY']; bg = "#FFF5F5" if cl=="CRITICAL" else "#FFFBEB" if cl=="HIGH" else CARD; bd = "#EF4444" if cl=="CRITICAL" else "#F59E0B" if cl=="HIGH" else GREEN
+                    clc = "#EF4444" if cl=="CRITICAL" else "#F59E0B" if cl=="HIGH" else GREEN if cl=="MEDIUM" else "#94A3B8"
+                    sb = '<span class="badge ba">IN PROGRESS</span>' if t['STATUS']=='IN_PROGRESS' else '<span class="badge bg">OPEN</span>'
+                    st.markdown(f'<div style="background:{bg};padding:12px 16px;border-radius:10px;margin:4px 0;border-left:4px solid {bd};"><div style="display:flex;justify-content:space-between;"><div><b>{t["PROJECT_NAME"]}</b> &bull; <small>{t["RAID_TYPE"]}</small> {sb} <span style="background:{clc};color:white;padding:2px 8px;border-radius:12px;font-size:10px;font-weight:700;">{cl}</span></div><small style="color:{TEXT_LIGHT};"><b>Owner:</b> {t["OWNER"]} &bull; <b>Due:</b> {t["DUE_DATE"]}</small></div><div style="margin-top:4px;"><small style="color:{TEXT_MID};">{t["DESCRIPTION"]}</small></div></div>', unsafe_allow_html=True)
+                st.markdown("---")
+                st.markdown("#### Raise a RAID")
+                with st.form("raise_raid_form"):
+                    rc1, rc2 = st.columns(2)
+                    with rc1:
+                        raid_project = st.selectbox("Project", ["Project Alpha","Project Beta","Project Gamma","Project Theta","Project Delta"], key="raid_proj")
+                        raid_type = st.selectbox("RAID Type", ["Risk","Action","Issue","Decision"], key="raid_type")
+                    with rc2:
+                        raid_owner = st.text_input("Owner", key="raid_owner")
+                        raid_due = st.date_input("Due Date", key="raid_due")
+                    raid_desc = st.text_area("Description", key="raid_desc", height=80)
+                    rc3, rc4 = st.columns(2)
+                    with rc3: raid_impact = st.slider("Impact Score", 1, 5, 3, key="raid_impact")
+                    with rc4: raid_prob = st.slider("Probability Score", 1, 5, 3, key="raid_prob")
+                    submitted = st.form_submit_button("Raise RAID")
+                    if submitted and raid_desc and raid_owner:
+                        try:
+                            safe_proj = raid_project.replace("'", "''")
+                            safe_desc = raid_desc.replace("'", "''")
+                            safe_owner = raid_owner.replace("'", "''")
+                            session.sql(f"INSERT INTO {DB_PM}.CHANGE_LOGS (PROJECT_NAME,RAID_TYPE,DESCRIPTION,STATUS,OWNER,DUE_DATE,IMPACT_SCORE,PROBABILITY_SCORE,CREATED_AT) VALUES ('{safe_proj}','{raid_type}','{safe_desc}','OPEN','{safe_owner}','{raid_due}',{raid_impact},{raid_prob},CURRENT_TIMESTAMP())").collect()
+                            st.success(f"RAID raised for {raid_project}!")
+                        except Exception as e: st.error(f"Failed: {e}")
+                    elif submitted: st.warning("Please fill in Owner and Description.")
+            else: st.success("No open items.")
+        except Exception as e: st.warning(f"Unavailable: {e}")
+
+elif user_role == "Customer Success":
+    st.header("Customer Success — AI Action Dashboard")
+    st.markdown('<div class="sect">CLIENT OVERVIEW</div>', unsafe_allow_html=True)
+    client = st.selectbox("Select Client", ["Acme Corp","GlobalTech","FinServe Inc"])
+    c1,c2,c3 = st.columns(3)
+    with c1:
+        try: s = q_wsent(session,client); v = s['WEIGHTED_SENTIMENT'].iloc[0] if not s.empty and s['WEIGHTED_SENTIMENT'].iloc[0] else 0; lb = "Positive" if v>0.2 else "Negative" if v<-0.05 else "Neutral"; st.metric("Sentiment", f"{v:.2f}", delta=lb, delta_color="normal" if v>0 else "inverse")
+        except: st.metric("Sentiment", "N/A")
+    with c2:
+        try: g = q_gap(session,global_search); cg = g[g['CLIENT_NAME']==client] if not g.empty else pd.DataFrame(); st.metric("Delivery Gap", f"{cg['DELIVERY_GAP_PCT'].mean():.1f}%" if not cg.empty else "N/A")
+        except: st.metric("Delivery Gap", "N/A")
+    with c3:
+        try: cp = session.sql(f"SELECT COUNT(*) as CNT FROM {DB_PM}.PROJECT_MASTER WHERE CLIENT_NAME='{client.replace(chr(39),chr(39)+chr(39))}'").to_pandas(); st.metric("Projects", int(cp['CNT'].iloc[0]))
+        except: st.metric("Projects", "N/A")
+    ct1,ct2,ct3,ct4,ct5 = st.tabs(["Expansion","Sentiment Deep Dive","Escalations","Expertise","⚡ Quick Insights"])
+    with ct1:
+        st.subheader("Expansion Opportunities — New Use Cases & Resource Assignments")
+        try:
+            ed = q_expansion(session)
+            if not ed.empty:
+                projects_list = ed['PROJECT_NAME'].unique().tolist()
+                c1,c2 = st.columns(2); c1.metric("Expansion-Ready Projects", len(projects_list)); c2.metric("Avg NPS", f"{ed['NPS_SCORE'].mean():.0f}")
+                for proj in projects_list:
+                    proj_data = ed[ed['PROJECT_NAME']==proj]
+                    row = proj_data.iloc[0]
+                    resources = proj_data[['RESOURCE_NAME','SKILLS','ROLE','RESOURCE_STATUS']].dropna(subset=['RESOURCE_NAME'])
+                    st.markdown(f'<div class="pcard"><div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;"><div><span style="font-size:16px;font-weight:700;">{row["PROJECT_NAME"]}</span> {rag_b(row["RAG_STATUS"])} <span class="badge bg">{row["PROJECT_TIER"]}</span></div><span style="color:{TEXT_LIGHT};">{row["CLIENT_NAME"]} | NPS: {row["NPS_SCORE"]} | Rating: {row["WEEKLY_CLIENT_RATING"]:.1f}/5</span></div><div class="mini-label">TECH STACK</div><small>{row["TECH_STACK"]}</small><br><div class="mini-label" style="margin-top:8px;">SCOPE / DESCRIPTION</div><small>{(str(row["PROJECT_DESCRIPTION"]) if row["PROJECT_DESCRIPTION"] else "N/A")[:200]}</small>', unsafe_allow_html=True)
+                    if not resources.empty:
+                        st.markdown('<div class="mini-label" style="margin-top:8px;">CURRENT RESOURCES</div>', unsafe_allow_html=True)
+                        for _, res in resources.iterrows():
+                            res_badge = '<span class="badge bb">BENCH</span>' if res['RESOURCE_STATUS']=='BENCH' else '<span class="badge bg">ACTIVE</span>'
+                            st.markdown(f'<small>{res["RESOURCE_NAME"]} ({res["ROLE"]}) — {res["SKILLS"]} {res_badge}</small><br>', unsafe_allow_html=True)
+                    st.markdown('</div>', unsafe_allow_html=True)
+                if st.button("AI Use Case & Resource Action Items", key="cs1"):
+                    with st.spinner("..."):
+                        r = ai_gen("CSM advisor. For each expansion-ready project:\n1) Identify new use cases based on tech stack and scope (NOT revenue)\n2) Suggest resource assignments for new use cases\n3) Identify skill gaps to fill\n4) Action items with timeline\n5) Inform RM about resource needs", f"Projects:\n{ed.to_string(index=False)}")
+                        st.markdown('<div class="ai-box">', unsafe_allow_html=True); st.markdown("#### Action Items"); st.markdown(r); st.markdown('</div>', unsafe_allow_html=True)
+                st.divider(); sc = st.selectbox("Client for email", ed['CLIENT_NAME'].unique(), key="cs1c")
+                if st.button("Draft Email to RM", key="cs1e"):
+                    with st.spinner("..."): email = ai_gen("Email from CSM to RM about expansion use cases and resource needs. Subject line included. Focus on new capabilities, NOT revenue.", f"For {sc}:\n{ed[ed['CLIENT_NAME']==sc].to_string(index=False)}"); st.markdown(f'<div class="email-box">{email}</div>', unsafe_allow_html=True)
+            else: st.info("No expansion-ready clients.")
+        except Exception as e: st.warning(f"Unavailable: {e}")
+    with ct2:
+        st.subheader("Sentiment — Causes, Solutions & Contacts")
+        try:
+            sd = q_sent_deep(session)
+            if not sd.empty:
+                sd["LABEL"] = sd["SENTIMENT_SCORE"].apply(lambda x: "Negative" if x<-0.05 else ("Positive" if x>0.3 else "Neutral"))
+                c1,c2,c3,c4 = st.columns(4); c1.metric("Total",len(sd)); c2.metric("Positive",len(sd[sd["LABEL"]=="Positive"])); c3.metric("Neutral",len(sd[sd["LABEL"]=="Neutral"])); ng = len(sd[sd["LABEL"]=="Negative"]); c4.metric("Negative",ng,delta=f"-{ng}" if ng>0 else None)
+                avg = sd.groupby("CLIENT_NAME")["SENTIMENT_SCORE"].mean().reset_index(); avg.columns = ["Client","Score"]; st.bar_chart(avg.set_index("Client"))
+                st.dataframe(sd[["CLIENT_NAME","CALL_DATE","SENTIMENT_SCORE","LABEL","INSIGHT_TEXT"]], hide_index=True, use_container_width=True)
+                ni = sd[sd["LABEL"].isin(["Negative","Neutral"])]
+                if not ni.empty:
+                    if st.button("AI Root Cause Analysis", key="cs2"):
+                        with st.spinner("..."): r = ai_gen("CS expert. Per client: 1) Root CAUSE 2) SOLUTION 3) WHOM to contact 4) Priority", f"Data:\n{ni[['CLIENT_NAME','INSIGHT_TEXT','TRANSCRIPT_TEXT','SENTIMENT_SCORE']].to_string(index=False)}"); st.markdown('<div class="ai-box">', unsafe_allow_html=True); st.markdown("#### Causes & Solutions"); st.markdown(r); st.markdown('</div>', unsafe_allow_html=True)
+                    st.divider(); sn = st.selectbox("Client for email", ni["CLIENT_NAME"].unique(), key="cs2c")
+                    if st.button("Draft Email", key="cs2e"):
+                        with st.spinner("..."): email = ai_gen("Internal email about sentiment concerns. Subject line, causes, actions, people, urgency.", f"For {sn}:\n{ni[ni['CLIENT_NAME']==sn].to_string(index=False)}"); st.markdown(f'<div class="email-box">{email}</div>', unsafe_allow_html=True)
+        except Exception as e: st.warning(f"Unavailable: {e}")
+    with ct3:
+        st.subheader("Escalation Intelligence")
+        try:
+            ed = q_escalations(session); hr = q_hr(session); iss = q_issues(session)
+            if not ed.empty: c1,c2 = st.columns(2); c1.metric("Active Escalations",len(ed)); c2.metric("RED",len(ed[ed["RAG_STATUS"]=="RED"])); st.dataframe(ed, hide_index=True, use_container_width=True)
+            st.markdown("#### Skill Gap"); st.bar_chart(hr.set_index("SKILL_NAME")[["DEMAND_COUNT","SUPPLY_COUNT"]])
+            if not iss.empty: st.markdown("#### Recurring Issues"); st.dataframe(iss, hide_index=True, use_container_width=True)
+            if st.button("L&D Recommendations", key="cs3"):
+                with st.spinner("..."): r = ai_gen("L&D advisor. 1) Skills causing escalations 2) Training priorities 3) Courses 4) Timeline 5) Impact", f"Escalations:\n{ed.to_string(index=False) if not ed.empty else 'None'}\n\nGaps:\n{hr.to_string(index=False)}\n\nIssues:\n{iss.to_string(index=False) if not iss.empty else 'None'}"); st.markdown('<div class="ai-box">', unsafe_allow_html=True); st.markdown("#### L&D Actions"); st.markdown(r); st.markdown('</div>', unsafe_allow_html=True)
+            if st.button("Draft Email to L&D", key="cs3e"):
+                with st.spinner("..."): email = ai_gen("Email from CSM to L&D requesting training. Subject line, evidence, urgency.", f"Escalations:\n{ed.to_string(index=False) if not ed.empty else 'None'}\nGaps:\n{hr.to_string(index=False)}"); st.markdown(f'<div class="email-box">{email}</div>', unsafe_allow_html=True)
+        except Exception as e: st.warning(f"Unavailable: {e}")
+    with ct4:
+        st.subheader("Skills & Expertise Directory")
+        try:
+            ed = q_expertise(session)
+            if not ed.empty:
+                for _, r in ed.iterrows():
+                    sb = f'<span class="badge {"bb" if r["STATUS"]=="BENCH" else "bg"}">{r["STATUS"]}</span>'
+                    st.markdown(f'<div class="ecard"><b>{r["RESOURCE_NAME"]}</b> {sb} <span class="hi" style="float:right;">{r["AVG_PROJECT_RATING"]:.2f}/5</span><br><small><b>Skills:</b> {r["SKILLS"]}<br><b>Exp:</b> {r["EXPERIENCE_YEARS"]}yrs | <b>Util:</b> {r["CURRENT_UTILIZATION"]:.0f}%<br><b>Certs:</b> {r["CERTIFICATIONS"] or "N/A"}</small>{"<br><small><b>Unique:</b> " + str(r["UNIQUE_SKILLS"]) + "</small>" if r["UNIQUE_SKILLS"] else ""}</div>', unsafe_allow_html=True)
+        except Exception as e: st.warning(f"Unavailable: {e}")
+    with ct5:
+        st.subheader("Quick Insights")
+        c1, c2 = st.columns(2)
+        with c1:
+            st.markdown("#### Friction Topics")
+            fr = q_friction(session, client)
+            st.markdown(f'<div class="ai-box">{fr}</div>', unsafe_allow_html=True)
+        with c2:
+            st.markdown("#### Expansion Signals")
+            ex = q_expansion_opp(session, client)
+            st.markdown(f'<div class="ai-box">{ex}</div>', unsafe_allow_html=True)
+
+st.markdown("---")
+st.markdown(f'<div style="text-align:center;padding:20px;color:{TEXT_LIGHT};"><small>Snopi.ai — Organizational Intelligence Hub | Powered by Snowflake Cortex AI</small></div>', unsafe_allow_html=True)
