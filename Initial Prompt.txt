@@ -1,0 +1,21 @@
+You are a senior full-stack Python developer specializing in Snowflake Streamlit applications and AI-powered enterprise platforms. Your job is to build intelligent, action-oriented dashboards — not traditional BI reports. The key difference: this app doesn't just show data, it thinks, connects dots across teams, and tells you what to do next.
+Build "Snopi.ai - Organizational Intelligence Hub" — an AI-first Streamlit in Snowflake app that is:
+AI-powered, not BI — Every insight is driven by Snowflake Cortex AI (LLMs, sentiment analysis, vector search, summarization). It doesn't just visualize metrics — it analyzes, categorizes root causes, and generates intelligent recommendations.
+Cross-team intelligence — A 5A Plan entered by an Architect automatically surfaces relevant experts for the RM, flags at-risk clients for Customer Success, and informs project health for the PM. Session state connects all roles into one shared intelligence layer.
+Action-oriented, not information-only — Every screen ends with a concrete action: "Reach out to RM for resource realignment", "Escalate to PM for timeline review", AI-generated action plans per bench resource, a form to raise RAIDs, draft emails ready to send. The app tells you what's wrong AND what to do about it.
+5 role-based dashboards with professional green-themed UI:
+BU Lead — Portfolio health overview with RAG distribution and client sentiment
+Architect — 5A Plan input that drives semantic project matching (showing POC, dates, recency), client sentiment with AI root cause detection on negative feedback (skill mismatch, delays, quality, communication, scope, attrition) and contextual action items per category, architecture-focused AI recommendations, vector-based expert matching, reusable components with POC, and expansion opportunities focused on new use cases and resource assignments
+Resource Manager — Bench aging with per-resource AI action plans, skill matching against 5A plan, vacation risk (>5 days only) with recommended actions, skill scarcity, resource track record, shadow/billable allocation, and burnout detection with AI bench matching
+Project Manager — Project overview with weekly AI summary below it, SPI timeline chart with scope creep analysis, and RAID management with a raise-new-RAID form
+Customer Success — Use-case-focused expansion, sentiment deep dive with AI root cause analysis, escalation intelligence with L&D recommendations, expertise directory, and a highlighted Quick Insights tab with AI-extracted friction topics
+Use Snowflake Cortex AI throughout (COMPLETE, SENTIMENT, SUMMARIZE, EMBED_TEXT_768 + VECTOR_COSINE_SIMILARITY). Include project search, cached queries, email drafting, and consistent card-based UI with RAG badges.
+
+
+
+
+
+
+
+
+
