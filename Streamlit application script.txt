@@ -277,6 +277,94 @@ elif user_role == "Architect":
     st.markdown('<div class="sect">5A PLAN INPUT</div>', unsafe_allow_html=True)
     plan = st.text_area("Paste your 5A Plan (Assess, Architect, Accelerate, Assure, Advance)", height=140, key="a5a", placeholder="Paste 5A plan — scope, architecture, tech choices, compliance, milestones...")
     st.session_state.new_sow = plan
+    st.markdown('<div class="sect">DOCUMENT UPLOAD</div>', unsafe_allow_html=True)
+    try:
+        stages_df = session.sql("SHOW STAGES IN SNOPI_RAW.GDRIVE").collect()
+        del_stages = [row["name"] for row in stages_df if row["name"].startswith("DEL_")]
+    except:
+        del_stages = []
+    project_options = [s.replace("DEL_", "", 1) for s in del_stages]
+    up_col1, up_col2 = st.columns([3, 1])
+    with up_col1:
+        selected_project = st.selectbox("Select Project", project_options if project_options else ["No projects found"], key="arch_proj_select")
+    with up_col2:
+        st.markdown("<br>", unsafe_allow_html=True)
+        show_new = st.button("+ New Project", key="arch_new_proj_btn")
+    if show_new or st.session_state.get("show_new_project_form", False):
+        st.session_state.show_new_project_form = True
+        with st.form("new_project_form"):
+            new_proj_name = st.text_input("New Project Name", placeholder="e.g. PROJECT_ZETA")
+            submitted_new = st.form_submit_button("Create Project Stage")
+            if submitted_new and new_proj_name:
+                safe_name = new_proj_name.strip().upper().replace(" ", "_").replace("'", "")
+                stage_name = f"DEL_{safe_name}"
+                try:
+                    session.sql(f"CREATE STAGE IF NOT EXISTS SNOPI_RAW.GDRIVE.{stage_name}").collect()
+                    st.success(f"Stage **SNOPI_RAW.GDRIVE.{stage_name}** created!")
+                    st.session_state.show_new_project_form = False
+                    st.rerun()
+                except Exception as e:
+                    st.error(f"Failed to create stage: {e}")
+            elif submitted_new:
+                st.warning("Please enter a project name.")
+    session.sql("""CREATE TABLE IF NOT EXISTS SNOPI_RAW.GDRIVE.DOC_CACHE (
+        PROJECT_NAME VARCHAR, FILE_NAME VARCHAR, PARSED_CONTENT VARCHAR(16777216),
+        PARSED_AT TIMESTAMP_NTZ DEFAULT CURRENT_TIMESTAMP(),
+        PRIMARY KEY (PROJECT_NAME, FILE_NAME))""").collect()
+    uploaded_doc = st.file_uploader("Upload supporting document (SOW, architecture diagrams, requirements)", type=["pdf", "docx", "txt", "csv", "xlsx"], key="arch_doc_upload")
+    if uploaded_doc and project_options and selected_project != "No projects found":
+        stage_path = f"@SNOPI_RAW.GDRIVE.DEL_{selected_project}/{uploaded_doc.name}"
+        try:
+            session.file.put_stream(uploaded_doc, stage_path, auto_compress=False, overwrite=True)
+            with st.spinner(f"Parsing {uploaded_doc.name}..."):
+                parsed = session.sql(f"SELECT AI_PARSE_DOCUMENT(TO_FILE('@SNOPI_RAW.GDRIVE.DEL_{selected_project}', '{uploaded_doc.name}'), {{'mode': 'OCR'}})::STRING AS content").collect()
+                if parsed:
+                    content = parsed[0]["CONTENT"][:16000000]
+                    session.sql("""MERGE INTO SNOPI_RAW.GDRIVE.DOC_CACHE t
+                        USING (SELECT ? AS PROJECT_NAME, ? AS FILE_NAME, ? AS PARSED_CONTENT) s
+                        ON t.PROJECT_NAME = s.PROJECT_NAME AND t.FILE_NAME = s.FILE_NAME
+                        WHEN MATCHED THEN UPDATE SET PARSED_CONTENT = s.PARSED_CONTENT, PARSED_AT = CURRENT_TIMESTAMP()
+                        WHEN NOT MATCHED THEN INSERT (PROJECT_NAME, FILE_NAME, PARSED_CONTENT) VALUES (s.PROJECT_NAME, s.FILE_NAME, s.PARSED_CONTENT)""",
+                        params=[selected_project, uploaded_doc.name, content]).collect()
+            st.success(f"Uploaded & parsed **{uploaded_doc.name}** ({uploaded_doc.size:,} bytes) to **SNOPI_RAW.GDRIVE.DEL_{selected_project}**")
+        except Exception as e:
+            st.warning(f"Upload/parse failed: {e}")
+    st.markdown('<div class="sect">ASK ABOUT PROJECT DOCUMENTS</div>', unsafe_allow_html=True)
+    compare_mode = st.checkbox("Compare across all projects", key="arch_compare_mode")
+    arch_question = st.text_input("Ask a question about the project documents", key="arch_doc_question", placeholder="e.g. What are the key deliverables? How does this SOW compare to other projects?")
+    if st.button("Ask", key="arch_ask_btn") and arch_question and project_options and selected_project != "No projects found":
+        with st.spinner("Generating answer..."):
+            try:
+                if compare_mode:
+                    cache_rows = session.sql("SELECT PROJECT_NAME, FILE_NAME, PARSED_CONTENT FROM SNOPI_RAW.GDRIVE.DOC_CACHE").collect()
+                else:
+                    cache_rows = session.sql(f"SELECT PROJECT_NAME, FILE_NAME, PARSED_CONTENT FROM SNOPI_RAW.GDRIVE.DOC_CACHE WHERE PROJECT_NAME = ?", params=[selected_project]).collect()
+                doc_texts = [{"project": r["PROJECT_NAME"], "file": r["FILE_NAME"], "content": r["PARSED_CONTENT"][:8000]} for r in cache_rows]
+                if not doc_texts:
+                    st.warning("No parsed documents found. Please upload documents first.")
+                else:
+                    context_parts = []
+                    for dt in doc_texts:
+                        context_parts.append(f"--- Project: {dt['project']} | File: {dt['file']} ---\n{dt['content']}")
+                    full_context = "\n\n".join(context_parts)
+                    prompt = f"""You are an expert architect assistant. Answer the question based ONLY on the provided project documents.
+Always cite the source project and filename when referencing information.
+If comparing across projects, highlight similarities and differences clearly.
+
+DOCUMENTS:
+{full_context}
+
+QUESTION: {arch_question}
+
+Provide a clear, structured answer with source references."""
+                    answer_result = session.sql(f"SELECT SNOWFLAKE.CORTEX.COMPLETE('{LLM}', ?) AS answer", params=[prompt]).collect()
+                    st.markdown("#### Answer")
+                    st.markdown(answer_result[0]["ANSWER"])
+                    with st.expander("Sources referenced"):
+                        for dt in doc_texts:
+                            st.markdown(f"- **{dt['project']}** / `{dt['file']}`")
+            except Exception as e:
+                st.error(f"Error: {e}")
     if plan:
         at1, at2, at3, at4, at5, at6 = st.tabs(["Matching Projects", "Client Sentiment", "AI Action Items", "Expert Match", "Technical Reuse", "Expansion Opportunities"])
         with at1:
