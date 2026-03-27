@@ -1,0 +1,1883 @@
+/******************************************************************************
+ *
+ *  SNOPI.AI — COMPLETE MIGRATION & INSTALLATION SCRIPT
+ *  ====================================================
+ *
+ *  Version  : 1.0
+ *  Date     : 2026-03-26
+ *  Author   : Snopi.ai Platform Team
+ *  Purpose  : Full environment setup for deploying Snopi.ai Org Intelligence
+ *             Hub on a NEW Snowflake account.
+ *
+ *  HOW TO USE THIS SCRIPT:
+ *  -----------------------
+ *  1. Connect to the TARGET Snowflake account as ACCOUNTADMIN.
+ *  2. Execute each section IN ORDER (Sections 0 → 11).
+ *  3. Replace placeholder values marked with <<CHANGE_ME>> before executing.
+ *  4. Some sections require waiting (e.g., Cortex Search indexing).
+ *  5. After all sections, deploy the Streamlit app code (Section 10).
+ *  6. Run the one-time backfill scripts (Section 11) LAST.
+ *
+ *  PREREQUISITES:
+ *  - ACCOUNTADMIN role access on the target account
+ *  - Cortex AI functions enabled (AI_PARSE_DOCUMENT, AI_COMPLETE, AI_EMBED, AI_SENTIMENT)
+ *  - Cortex Search and Cortex Agent features enabled
+ *  - Sufficient credit quota for resource monitors
+ *
+ ******************************************************************************/
+
+
+/******************************************************************************
+ *  SECTION 0: ARCHITECTURE OVERVIEW
+ ******************************************************************************
+ *
+ *  ┌─────────────────────────────────────────────────────────────────────────┐
+ *  │                      SNOPI.AI ARCHITECTURE DIAGRAM                     │
+ *  └─────────────────────────────────────────────────────────────────────────┘
+ *
+ *  ┌──────────────────────── DATA SOURCES ────────────────────────────────┐
+ *  │                                                                      │
+ *  │   Google Drive    Salesforce    Jira    Slack    HR Systems          │
+ *  │   (PDFs,Docs)     (Accounts)   (Tasks) (Msgs)  (Employees)          │
+ *  │   Transcripts     (Opps)       (Sprint)(Threads)(Skills)            │
+ *  │   Email           (Contacts)                    (Certs)             │
+ *  │                                                                      │
+ *  └──────────┬───────────┬──────────┬────────┬─────────┬────────────────┘
+ *             │           │          │        │         │
+ *             ▼           ▼          ▼        ▼         ▼
+ *  ┌──────────────────────────────────────────────────────────────────────┐
+ *  │                        SNOPI_RAW (Landing Zone)                      │
+ *  │                                                                      │
+ *  │   ┌─────────┐ ┌───────────┐ ┌──────┐ ┌───────┐ ┌───────────┐       │
+ *  │   │ GDRIVE  │ │SALESFORCE │ │ JIRA │ │ SLACK │ │HR_SYSTEMS │       │
+ *  │   │─────────│ │───────────│ │──────│ │───────│ │───────────│       │
+ *  │   │DOC_CACHE│ │           │ │      │ │       │ │           │       │
+ *  │   │RAW_DOCS │ │           │ │      │ │       │ │           │       │
+ *  │   └─────────┘ └───────────┘ └──────┘ └───────┘ └───────────┘       │
+ *  │   ┌───────────┐ ┌─────────┐ ┌────────────────┐                      │
+ *  │   │TRANSCRIPTS│ │  EMAIL  │ │ STAGES (DEL_*) │                      │
+ *  │   └───────────┘ └─────────┘ │ DEL_HOUSELIGHT │                      │
+ *  │                              │ DEL_KUSHTI     │                      │
+ *  │                              │ DEL_WHEELCO    │                      │
+ *  │                              │ DEL_HEALTHYSIS │                      │
+ *  │                              │ DEL_KEVMAN     │                      │
+ *  │                              │ DEL_RXS        │                      │
+ *  │                              │ DOC_STAGE      │                      │
+ *  │                              │ EXCEL_STAGE    │                      │
+ *  │                              └────────────────┘                      │
+ *  └──────────────────────────┬───────────────────────────────────────────┘
+ *                             │
+ *                             ▼
+ *  ┌──────────────────────────────────────────────────────────────────────┐
+ *  │                    SNOPI_TRANSFORM (Processing)                       │
+ *  │                                                                      │
+ *  │   ┌─────────────────┐  ┌───────────────────┐  ┌──────────────┐      │
+ *  │   │    _COMMON       │  │  _CONSOLIDATED     │  │     _ML      │      │
+ *  │   │─────────────────│  │───────────────────│  │──────────────│      │
+ *  │   │ CONFIG_CLIENTS  │  │ ALL_PROJECTS      │  │PROJECT_EMBED │      │
+ *  │   │ DIM_EMPLOYEES   │  │ ALL_DOCUMENTS     │  │SOLUTION_EMBED│      │
+ *  │   │ DIM_DOMAINS     │  │ ALL_MEETINGS      │  │DOC_CHUNKS    │      │
+ *  │   │ DIM_TECH_STACK  │  │ ALL_FEEDBACK      │  │MEETING_CHUNKS│      │
+ *  │   └─────────────────┘  │ ALL_ASSIGNMENTS   │  │SENTIMENT_*   │      │
+ *  │                         │ ALL_SOLUTIONS     │  │DOC_CLASSIF.  │      │
+ *  │   ┌─────────────────┐  │ ALL_MILESTONES    │  │OPP_SIGNALS   │      │
+ *  │   │_CLIENT_TEMPLATE │  │ ALL_CHANGE_LOGS   │  │SKILL_MATCH   │      │
+ *  │   │─────────────────│  │ ALL_KNOWLEDGE     │  └──────────────┘      │
+ *  │   │ DIM_PROJECTS    │  │ ALL_LEAVES        │                         │
+ *  │   │ DIM_DOCUMENTS   │  │ ALL_SKILL_DEMAND  │  ┌──────────────┐      │
+ *  │   │ DIM_SOLUTIONS   │  └───────────────────┘  │CLIENT_*      │      │
+ *  │   │ DIM_MEETINGS    │                          │(per-client   │      │
+ *  │   │ FACT_FEEDBACK   │                          │ schemas)     │      │
+ *  │   │ FACT_ASSIGNMENTS│                          └──────────────┘      │
+ *  │   └─────────────────┘                                                │
+ *  └──────────────────────────┬───────────────────────────────────────────┘
+ *                             │
+ *                             ▼
+ *  ┌──────────────────────────────────────────────────────────────────────┐
+ *  │                     SNOPI_CONSUME (Serving Layer)                     │
+ *  │                                                                      │
+ *  │  ┌──────────────┐ ┌──────────────┐ ┌──────────────┐ ┌───────────┐   │
+ *  │  │  PROJECT_     │ │  LEADERSHIP  │ │  DELIVERY    │ │ HR_RESOURCE│   │
+ *  │  │  MANAGEMENT   │ │              │ │              │ │ _MGMT     │   │
+ *  │  │──────────────│ │──────────────│ │──────────────│ │───────────│   │
+ *  │  │PROJECT_MASTER│ │VW_CLIENT_    │ │VW_PROJECT_   │ │VW_RESOURCE│   │
+ *  │  │CHANGE_LOGS   │ │  INSIGHTS    │ │  DOCS        │ │ _PLANNER  │   │
+ *  │  │CRITICAL_MILE │ │V_PORTFOLIO   │ │VW_KNOWLEDGE  │ │VW_KNOW_   │   │
+ *  │  │VW_PROJECT_   │ │V_SENTIMENT   │ │V_SOLUTION_   │ │  PROFILES │   │
+ *  │  │  MASTER      │ │V_REVENUE_    │ │  CATALOG     │ │V_SKILL_GAP│   │
+ *  │  │V_SIMILAR_    │ │  AT_RISK     │ │V_SIMILAR_    │ │V_EMPLOYEE │   │
+ *  │  │  PAST_PROJ   │ │V_OPP_PIPE   │ │  SOLUTIONS   │ │VW_HR1_*   │   │
+ *  │  └──────────────┘ └──────────────┘ └──────────────┘ └───────────┘   │
+ *  │                                                                      │
+ *  │  ┌──────────────┐ ┌───────────────────────────────────────────────┐  │
+ *  │  │ SALES_       │ │           _INTELLIGENCE                       │  │
+ *  │  │ ENGINEERING   │ │───────────────────────────────────────────────│  │
+ *  │  │──────────────│ │ PROJECT_SIMILARITY_RESULTS                    │  │
+ *  │  │V_UPSELL_OPP │ │ SENTIMENT_ALERTS  |  OPPORTUNITY_ALERTS       │  │
+ *  │  │V_SCOPE_EXP  │ │ UNIFIED_RECOMMENDATIONS                       │  │
+ *  │  │V_NEW_ENGAGE │ │ VW_ACTIVE_ALERTS | VW_PORTFOLIO_HEALTH        │  │
+ *  │  │V_CLIENT_    │ │ VW_SENTIMENT_* | VW_OPPORTUNITY_*              │  │
+ *  │  │ SENTIMENT   │ │ VW_RESOURCE_READINESS | VW_SOLUTION_PATTERNS   │  │
+ *  │  └──────────────┘ │ CORTEX SEARCH: PROJECT_SEARCH_SERVICE         │  │
+ *  │                    │ CORTEX SEARCH: DOCUMENT_SEARCH_SERVICE        │  │
+ *  │  ┌──────────────┐ │ CORTEX AGENT:  SNOPI_AGENT                    │  │
+ *  │  │  _METADATA   │ │ PROCEDURE:     SNOPI_INTELLIGENCE(VARCHAR)    │  │
+ *  │  │──────────────│ │ PROCEDURE:     DEPLOY_STREAMLIT_CODE()        │  │
+ *  │  │FILE_INGEST_  │ │ STREAMLIT_STAGE                               │  │
+ *  │  │ LOG          │ │ STREAMLIT APP: ORG_INTELLIGENCE_HUB           │  │
+ *  │  │CONSOLIDATION │ └───────────────────────────────────────────────┘  │
+ *  │  │ _LOG         │                                                    │
+ *  │  │PIPELINE_RUN  │                                                    │
+ *  │  │STREAMLIT_CODE│                                                    │
+ *  │  │ _BACKUP      │                                                    │
+ *  │  └──────────────┘                                                    │
+ *  └──────────────────────────────────────────────────────────────────────┘
+ *
+ *
+ *  ┌─────────────────────────────────────────────────────────────────────────┐
+ *  │                         RBAC ROLE HIERARCHY                            │
+ *  └─────────────────────────────────────────────────────────────────────────┘
+ *
+ *                            ACCOUNTADMIN
+ *                                 │
+ *                              SYSADMIN
+ *                                 │
+ *                          SNOPI_SYSADMIN ─────── MANAGE GRANTS
+ *                           │    │    │
+ *              ┌────────────┼────┼────┼────────────┐
+ *              │            │    │    │             │
+ *        SNOPI_ARCHITECT   │  SNOPI_ │       SNOPI_GOVERNANCE
+ *              │           │  BU_HEAD│         _ADMIN
+ *              │           │    │    │
+ *              │     SNOPI_│   ┌┴───┴──────────────────┐
+ *              │     ML_   │   │    │    │       │      │
+ *              │     ADMIN │  SNOPI_│  SNOPI_  SNOPI_ SNOPI_
+ *              │           │  LEADER│  PM      HR     SALES
+ *              │     SNOPI_│  SHIP  │
+ *              │     DELIVERY      │
+ *              │                    │
+ *        SNOPI_DATA_          SNOPI_PIPELINE_
+ *        ENGINEER             ADMIN
+ *              │
+ *        SNOPI_ANALYST ──→ SNOPI_VIEWER (read-only MART)
+ *        SNOPI_ENGINEER ──→ SNOPI_VIEWER
+ *
+ *
+ *  ┌─────────────────────────────────────────────────────────────────────────┐
+ *  │                     WAREHOUSE & RESOURCE MONITORS                      │
+ *  └─────────────────────────────────────────────────────────────────────────┘
+ *
+ *   Warehouse              Size      Scaling   Auto-Suspend  Resource Monitor
+ *   ─────────────────────  ────────  ────────  ────────────  ────────────────
+ *   SNOPI_INGESTION_WH     Medium    1-3       300s          SNOPI_INGESTION_RM (30cr)
+ *   SNOPI_ML_WH            Large     1         60s           SNOPI_ML_RM (40cr)
+ *   SNOPI_TRANSFORM_WH     X-Small   1         60s           SNOPI_PLATFORM_RM (100cr)
+ *   SNOPI_QUERY_WH         X-Small   1         60s           SNOPI_QUERY_RM (20cr)
+ *   SNOPI_APP_WH           Small     1-5       60s           (none)
+ *   SNOPI_CORTEX_WH        Small     1-2       120s          (none)
+ *   SNOPI_ANALYTICS_WH     Medium    1-3       300s          (none)
+ *   SNOPI_DEV_WH           X-Small   1         60s           (none)
+ *
+ ******************************************************************************/
+
+
+/******************************************************************************
+ *  SECTION 1: RBAC — CUSTOM ROLES & HIERARCHY
+ ******************************************************************************
+ *
+ *  INSTRUCTIONS:
+ *  1. Execute this section as ACCOUNTADMIN.
+ *  2. This creates all custom roles and establishes the hierarchy.
+ *  3. The SNOPI_SYSADMIN role is the top-level admin scoped to Snopi objects.
+ *  4. After creating roles, assign SNOPI_SYSADMIN to your admin user.
+ *     Replace <<YOUR_ADMIN_USER>> with the actual username.
+ *
+ ******************************************************************************/
+
+USE ROLE ACCOUNTADMIN;
+
+-- ─── Persona roles (leaf roles assigned to users) ───
+CREATE ROLE IF NOT EXISTS SNOPI_VIEWER      COMMENT = 'Executive/business viewer: MART views only';
+CREATE ROLE IF NOT EXISTS SNOPI_ANALYST     COMMENT = 'Cross-project analyst: read CORE, ML, MART, _COMMON';
+CREATE ROLE IF NOT EXISTS SNOPI_ENGINEER    COMMENT = 'Data engineer: read/write all project schemas + CORE';
+CREATE ROLE IF NOT EXISTS SNOPI_GOVERNANCE_ADMIN COMMENT = 'Security/compliance: masking, row access, tags, audit';
+CREATE ROLE IF NOT EXISTS SNOPI_ML_ADMIN    COMMENT = 'ML engineer: embeddings, Cortex AI, search services';
+CREATE ROLE IF NOT EXISTS SNOPI_PIPELINE_ADMIN COMMENT = 'Pipeline/DevOps: streams, tasks, orchestration';
+
+-- ─── Functional roles (persona groupings) ───
+CREATE ROLE IF NOT EXISTS SNOPI_ARCHITECT      COMMENT = 'Solution architect: schema design, DDL, strategic oversight';
+CREATE ROLE IF NOT EXISTS SNOPI_DATA_ENGINEER   COMMENT = 'Data engineer: R/W RAW + TRANSFORM, pipelines';
+CREATE ROLE IF NOT EXISTS SNOPI_DELIVERY        COMMENT = 'Delivery/tech team: solution catalog, knowledge base';
+CREATE ROLE IF NOT EXISTS SNOPI_PM              COMMENT = 'Project manager: project tracking, similarity, resource recs';
+CREATE ROLE IF NOT EXISTS SNOPI_HR              COMMENT = 'HR/resource management: skills, availability, recommendations';
+CREATE ROLE IF NOT EXISTS SNOPI_LEADERSHIP      COMMENT = 'Leadership/executive: portfolio health, sentiment, revenue risk';
+CREATE ROLE IF NOT EXISTS SNOPI_SALES           COMMENT = 'Sales engineering: upsell, scope expansion, sentiment';
+CREATE ROLE IF NOT EXISTS SNOPI_BU_HEAD         COMMENT = 'Business unit head: cross-functional visibility';
+
+-- ─── Admin roles ───
+CREATE ROLE IF NOT EXISTS SNOPI_ORG_ADMIN      COMMENT = 'Organization admin: full oversight';
+CREATE ROLE IF NOT EXISTS SNOPI_PLATFORM_ADMIN COMMENT = 'Platform admin: schema lifecycle, pipelines, DDL';
+CREATE ROLE IF NOT EXISTS SNOPI_SYSADMIN       COMMENT = 'Pseudo sysadmin scoped to SNOPI: full DDL, grants, monitors';
+
+-- ─── Role Hierarchy ───
+-- SNOPI_VIEWER is the base read-only role
+GRANT ROLE SNOPI_VIEWER TO ROLE SNOPI_ANALYST;
+GRANT ROLE SNOPI_VIEWER TO ROLE SNOPI_ENGINEER;
+GRANT ROLE SNOPI_VIEWER TO ROLE SNOPI_LEADERSHIP;
+GRANT ROLE SNOPI_VIEWER TO ROLE SNOPI_PM;
+GRANT ROLE SNOPI_VIEWER TO ROLE SNOPI_HR;
+GRANT ROLE SNOPI_VIEWER TO ROLE SNOPI_SALES;
+GRANT ROLE SNOPI_VIEWER TO ROLE SNOPI_DELIVERY;
+
+-- Functional roles inherit persona roles
+GRANT ROLE SNOPI_LEADERSHIP TO ROLE SNOPI_BU_HEAD;
+GRANT ROLE SNOPI_PM         TO ROLE SNOPI_BU_HEAD;
+GRANT ROLE SNOPI_HR         TO ROLE SNOPI_BU_HEAD;
+GRANT ROLE SNOPI_SALES      TO ROLE SNOPI_BU_HEAD;
+
+GRANT ROLE SNOPI_DATA_ENGINEER TO ROLE SNOPI_PLATFORM_ADMIN;
+GRANT ROLE SNOPI_ML_ADMIN      TO ROLE SNOPI_PLATFORM_ADMIN;
+GRANT ROLE SNOPI_PIPELINE_ADMIN TO ROLE SNOPI_PLATFORM_ADMIN;
+
+GRANT ROLE SNOPI_PLATFORM_ADMIN   TO ROLE SNOPI_ORG_ADMIN;
+GRANT ROLE SNOPI_GOVERNANCE_ADMIN TO ROLE SNOPI_ORG_ADMIN;
+
+-- SNOPI_SYSADMIN is the top of the Snopi hierarchy
+GRANT ROLE SNOPI_ARCHITECT        TO ROLE SNOPI_SYSADMIN;
+GRANT ROLE SNOPI_BU_HEAD          TO ROLE SNOPI_SYSADMIN;
+GRANT ROLE SNOPI_DELIVERY         TO ROLE SNOPI_SYSADMIN;
+GRANT ROLE SNOPI_GOVERNANCE_ADMIN TO ROLE SNOPI_SYSADMIN;
+GRANT ROLE SNOPI_ML_ADMIN         TO ROLE SNOPI_SYSADMIN;
+
+-- Connect to Snowflake system roles
+GRANT ROLE SNOPI_SYSADMIN TO ROLE SYSADMIN;
+
+-- ─── Assign to your admin user ───
+-- <<CHANGE_ME>>: Replace with your actual admin username
+GRANT ROLE SNOPI_SYSADMIN TO USER <<YOUR_ADMIN_USER>>;
+GRANT ROLE SNOPI_ORG_ADMIN TO USER <<YOUR_ADMIN_USER>>;
+
+-- Grant MANAGE GRANTS so SNOPI_SYSADMIN can manage access within scope
+GRANT MANAGE GRANTS ON ACCOUNT TO ROLE SNOPI_SYSADMIN;
+
+
+/******************************************************************************
+ *  SECTION 2: ACCOUNT-LEVEL OBJECTS — RESOURCE MONITORS & WAREHOUSES
+ ******************************************************************************
+ *
+ *  INSTRUCTIONS:
+ *  1. Execute as ACCOUNTADMIN.
+ *  2. Resource monitors protect against runaway costs.
+ *  3. Warehouses are purpose-built for different workloads.
+ *  4. Adjust credit quotas as needed for your account tier.
+ *
+ ******************************************************************************/
+
+USE ROLE ACCOUNTADMIN;
+
+-- ═══════════════════════════════════════════════════════════════
+-- 2A. RESOURCE MONITORS
+-- ═══════════════════════════════════════════════════════════════
+
+CREATE RESOURCE MONITOR IF NOT EXISTS SNOPI_INGESTION_RM
+    WITH CREDIT_QUOTA = 30
+    FREQUENCY = MONTHLY
+    START_TIMESTAMP = IMMEDIATELY
+    TRIGGERS
+        ON 80 PERCENT DO NOTIFY
+        ON 100 PERCENT DO SUSPEND;
+
+CREATE RESOURCE MONITOR IF NOT EXISTS SNOPI_ML_RM
+    WITH CREDIT_QUOTA = 40
+    FREQUENCY = MONTHLY
+    START_TIMESTAMP = IMMEDIATELY
+    TRIGGERS
+        ON 75 PERCENT DO NOTIFY
+        ON 100 PERCENT DO SUSPEND;
+
+CREATE RESOURCE MONITOR IF NOT EXISTS SNOPI_PLATFORM_RM
+    WITH CREDIT_QUOTA = 100
+    FREQUENCY = MONTHLY
+    START_TIMESTAMP = IMMEDIATELY
+    TRIGGERS
+        ON 75 PERCENT DO NOTIFY
+        ON 90 PERCENT DO SUSPEND
+        ON 100 PERCENT DO SUSPEND_IMMEDIATE;
+
+CREATE RESOURCE MONITOR IF NOT EXISTS SNOPI_QUERY_RM
+    WITH CREDIT_QUOTA = 20
+    FREQUENCY = MONTHLY
+    START_TIMESTAMP = IMMEDIATELY
+    TRIGGERS
+        ON 80 PERCENT DO NOTIFY
+        ON 100 PERCENT DO SUSPEND;
+
+-- ═══════════════════════════════════════════════════════════════
+-- 2B. WAREHOUSES
+-- ═══════════════════════════════════════════════════════════════
+
+USE ROLE SYSADMIN;
+
+CREATE WAREHOUSE IF NOT EXISTS SNOPI_INGESTION_WH
+    WITH WAREHOUSE_SIZE = 'MEDIUM'
+    AUTO_SUSPEND = 300
+    AUTO_RESUME = TRUE
+    MIN_CLUSTER_COUNT = 1
+    MAX_CLUSTER_COUNT = 3
+    SCALING_POLICY = 'STANDARD'
+    COMMENT = 'Data loading, document parsing, ETL pipelines';
+
+CREATE WAREHOUSE IF NOT EXISTS SNOPI_ML_WH
+    WITH WAREHOUSE_SIZE = 'LARGE'
+    AUTO_SUSPEND = 60
+    AUTO_RESUME = TRUE
+    MIN_CLUSTER_COUNT = 1
+    MAX_CLUSTER_COUNT = 1
+    SCALING_POLICY = 'ECONOMY'
+    COMMENT = 'ML: AI_EMBED, AI_SENTIMENT, Cortex Search refresh';
+
+CREATE WAREHOUSE IF NOT EXISTS SNOPI_TRANSFORM_WH
+    WITH WAREHOUSE_SIZE = 'XSMALL'
+    AUTO_SUSPEND = 60
+    AUTO_RESUME = TRUE
+    MIN_CLUSTER_COUNT = 1
+    MAX_CLUSTER_COUNT = 1
+    SCALING_POLICY = 'STANDARD'
+    COMMENT = 'Transformation: CORE consolidation, Dynamic Tables';
+
+CREATE WAREHOUSE IF NOT EXISTS SNOPI_QUERY_WH
+    WITH WAREHOUSE_SIZE = 'XSMALL'
+    AUTO_SUSPEND = 60
+    AUTO_RESUME = TRUE
+    MIN_CLUSTER_COUNT = 1
+    MAX_CLUSTER_COUNT = 1
+    SCALING_POLICY = 'STANDARD'
+    COMMENT = 'Query: MART dashboards, analyst workloads';
+
+CREATE WAREHOUSE IF NOT EXISTS SNOPI_APP_WH
+    WITH WAREHOUSE_SIZE = 'SMALL'
+    AUTO_SUSPEND = 60
+    AUTO_RESUME = TRUE
+    MIN_CLUSTER_COUNT = 1
+    MAX_CLUSTER_COUNT = 5
+    SCALING_POLICY = 'STANDARD'
+    COMMENT = 'Streamlit app, Cortex Search, interactive queries';
+
+CREATE WAREHOUSE IF NOT EXISTS SNOPI_CORTEX_WH
+    WITH WAREHOUSE_SIZE = 'SMALL'
+    AUTO_SUSPEND = 120
+    AUTO_RESUME = TRUE
+    MIN_CLUSTER_COUNT = 1
+    MAX_CLUSTER_COUNT = 2
+    SCALING_POLICY = 'ECONOMY'
+    COMMENT = 'Cortex AI: sentiment, embeddings, summarization, recommendations';
+
+CREATE WAREHOUSE IF NOT EXISTS SNOPI_ANALYTICS_WH
+    WITH WAREHOUSE_SIZE = 'MEDIUM'
+    AUTO_SUSPEND = 300
+    AUTO_RESUME = TRUE
+    MIN_CLUSTER_COUNT = 1
+    MAX_CLUSTER_COUNT = 3
+    SCALING_POLICY = 'STANDARD'
+    COMMENT = 'BI dashboards, similarity queries, resource optimization scoring';
+
+CREATE WAREHOUSE IF NOT EXISTS SNOPI_DEV_WH
+    WITH WAREHOUSE_SIZE = 'XSMALL'
+    AUTO_SUSPEND = 60
+    AUTO_RESUME = TRUE
+    MIN_CLUSTER_COUNT = 1
+    MAX_CLUSTER_COUNT = 1
+    SCALING_POLICY = 'STANDARD'
+    COMMENT = 'Development, testing, ad-hoc queries';
+
+-- ─── Assign Resource Monitors to Warehouses ───
+USE ROLE ACCOUNTADMIN;
+ALTER WAREHOUSE SNOPI_INGESTION_WH SET RESOURCE_MONITOR = SNOPI_INGESTION_RM;
+ALTER WAREHOUSE SNOPI_ML_WH        SET RESOURCE_MONITOR = SNOPI_ML_RM;
+ALTER WAREHOUSE SNOPI_TRANSFORM_WH SET RESOURCE_MONITOR = SNOPI_PLATFORM_RM;
+ALTER WAREHOUSE SNOPI_QUERY_WH     SET RESOURCE_MONITOR = SNOPI_QUERY_RM;
+
+
+/******************************************************************************
+ *  SECTION 3: DATABASES & SCHEMAS
+ ******************************************************************************
+ *
+ *  INSTRUCTIONS:
+ *  1. Execute as SYSADMIN.
+ *  2. Three databases follow a RAW → TRANSFORM → CONSUME medallion pattern.
+ *  3. Schemas with _ prefix are internal/system schemas.
+ *  4. MANAGED ACCESS schemas enforce owner-controlled grants.
+ *  5. Client-specific schemas in SNOPI_TRANSFORM are created per onboarded client.
+ *
+ ******************************************************************************/
+
+USE ROLE SYSADMIN;
+
+-- ═══════════════════════════════════════════════════════════════
+-- 3A. SNOPI_RAW — Raw landing zone: schemas by data source
+-- ═══════════════════════════════════════════════════════════════
+
+CREATE DATABASE IF NOT EXISTS SNOPI_RAW COMMENT = 'Raw landing zone: schemas by data source';
+
+CREATE SCHEMA IF NOT EXISTS SNOPI_RAW.GDRIVE        WITH MANAGED ACCESS COMMENT = 'Google Drive: PDFs, docs, spreadsheets';
+CREATE SCHEMA IF NOT EXISTS SNOPI_RAW.SALESFORCE     WITH MANAGED ACCESS COMMENT = 'Salesforce: accounts, opportunities, contacts';
+CREATE SCHEMA IF NOT EXISTS SNOPI_RAW.TRANSCRIPTS    WITH MANAGED ACCESS COMMENT = 'Meeting transcripts and call recordings';
+CREATE SCHEMA IF NOT EXISTS SNOPI_RAW.HR_SYSTEMS     WITH MANAGED ACCESS COMMENT = 'HR tools: employee data, skills, certifications';
+CREATE SCHEMA IF NOT EXISTS SNOPI_RAW.JIRA           WITH MANAGED ACCESS COMMENT = 'Jira: project tasks, sprints, issues';
+CREATE SCHEMA IF NOT EXISTS SNOPI_RAW.SLACK          WITH MANAGED ACCESS COMMENT = 'Slack: channel messages, threads';
+CREATE SCHEMA IF NOT EXISTS SNOPI_RAW.EMAIL          WITH MANAGED ACCESS COMMENT = 'Email: client communications';
+
+-- ═══════════════════════════════════════════════════════════════
+-- 3B. SNOPI_TRANSFORM — Processing: per-client + cross-client
+-- ═══════════════════════════════════════════════════════════════
+
+CREATE DATABASE IF NOT EXISTS SNOPI_TRANSFORM COMMENT = 'Transform: per-client conformed data + cross-client ML';
+
+CREATE SCHEMA IF NOT EXISTS SNOPI_TRANSFORM._COMMON          WITH MANAGED ACCESS COMMENT = 'Shared dimensions: employees, domains, client registry';
+CREATE SCHEMA IF NOT EXISTS SNOPI_TRANSFORM._CLIENT_TEMPLATE  WITH MANAGED ACCESS COMMENT = 'Clone source for new client schemas';
+CREATE SCHEMA IF NOT EXISTS SNOPI_TRANSFORM._CONSOLIDATED     WITH MANAGED ACCESS COMMENT = 'Cross-client merged data for ML and analytics';
+CREATE SCHEMA IF NOT EXISTS SNOPI_TRANSFORM._ML               WITH MANAGED ACCESS COMMENT = 'ML enrichment: embeddings, sentiment, signals';
+
+-- ─── Per-client schemas (clone from _CLIENT_TEMPLATE for each new client) ───
+-- These are created dynamically. Below are the existing ones:
+CREATE SCHEMA IF NOT EXISTS SNOPI_TRANSFORM.CLIENT_KUSHTI      COMMENT = 'Clone source for new client schemas';
+CREATE SCHEMA IF NOT EXISTS SNOPI_TRANSFORM.CLIENT_HOUSELIGHT  COMMENT = 'Clone source for new client schemas';
+CREATE SCHEMA IF NOT EXISTS SNOPI_TRANSFORM.CLIENT_HEALTHYSIS  COMMENT = 'Clone source for new client schemas';
+CREATE SCHEMA IF NOT EXISTS SNOPI_TRANSFORM.CLIENT_KEVMAN      COMMENT = 'Clone source for new client schemas';
+CREATE SCHEMA IF NOT EXISTS SNOPI_TRANSFORM.CLIENT_WHEELCO     COMMENT = 'Clone source for new client schemas';
+CREATE SCHEMA IF NOT EXISTS SNOPI_TRANSFORM.CLIENT_RXS         COMMENT = 'Clone source for new client schemas';
+
+-- ═══════════════════════════════════════════════════════════════
+-- 3C. SNOPI_CONSUME — Serving layer: persona-based views
+-- ═══════════════════════════════════════════════════════════════
+
+CREATE DATABASE IF NOT EXISTS SNOPI_CONSUME COMMENT = 'Consume: persona-based views for end users';
+
+CREATE SCHEMA IF NOT EXISTS SNOPI_CONSUME.PROJECT_MANAGEMENT  WITH MANAGED ACCESS COMMENT = 'Project managers';
+CREATE SCHEMA IF NOT EXISTS SNOPI_CONSUME.LEADERSHIP          WITH MANAGED ACCESS COMMENT = 'Leadership/executive';
+CREATE SCHEMA IF NOT EXISTS SNOPI_CONSUME.DELIVERY            WITH MANAGED ACCESS COMMENT = 'Delivery/tech team';
+CREATE SCHEMA IF NOT EXISTS SNOPI_CONSUME.HR_RESOURCE_MGMT    WITH MANAGED ACCESS COMMENT = 'HR/resource management';
+CREATE SCHEMA IF NOT EXISTS SNOPI_CONSUME.SALES_ENGINEERING   WITH MANAGED ACCESS COMMENT = 'Sales engineering';
+CREATE SCHEMA IF NOT EXISTS SNOPI_CONSUME._INTELLIGENCE       WITH MANAGED ACCESS COMMENT = 'Unified decision engine';
+CREATE SCHEMA IF NOT EXISTS SNOPI_CONSUME._METADATA           WITH MANAGED ACCESS COMMENT = 'Pipeline logs, ingestion tracking';
+
+
+/******************************************************************************
+ *  SECTION 4: TABLES
+ ******************************************************************************
+ *
+ *  INSTRUCTIONS:
+ *  1. Execute as SYSADMIN.
+ *  2. Tables are organized by database/schema following the medallion pattern.
+ *  3. VECTOR columns require Cortex AI features to be enabled.
+ *  4. Autoincrement columns will restart from 1 — data migration is separate.
+ *
+ ******************************************************************************/
+
+USE ROLE SYSADMIN;
+
+-- ═══════════════════════════════════════════════════════════════
+-- 4A. SNOPI_RAW.GDRIVE
+-- ═══════════════════════════════════════════════════════════════
+
+CREATE TABLE IF NOT EXISTS SNOPI_RAW.GDRIVE.RAW_DOCUMENTS (
+    RAW_ID          NUMBER(38,0) AUTOINCREMENT START 1 INCREMENT 1 NOORDER,
+    RAW_DATA        VARIANT,
+    SOURCE_FILE     VARCHAR(1000),
+    FILE_TYPE       VARCHAR(20),
+    LOADED_AT       TIMESTAMP_NTZ(9) DEFAULT CURRENT_TIMESTAMP()
+);
+
+CREATE TABLE IF NOT EXISTS SNOPI_RAW.GDRIVE.DOC_CACHE (
+    PROJECT_NAME    VARCHAR(16777216) NOT NULL,
+    FILE_NAME       VARCHAR(16777216) NOT NULL,
+    PARSED_CONTENT  VARCHAR(16777216),
+    PARSED_AT       TIMESTAMP_NTZ(9) DEFAULT CURRENT_TIMESTAMP(),
+    PRIMARY KEY (PROJECT_NAME, FILE_NAME)
+);
+
+-- ═══════════════════════════════════════════════════════════════
+-- 4B. SNOPI_TRANSFORM._COMMON
+-- ═══════════════════════════════════════════════════════════════
+
+CREATE TABLE IF NOT EXISTS SNOPI_TRANSFORM._COMMON.CONFIG_CLIENTS (
+    CLIENT_CODE     VARCHAR(20) NOT NULL,
+    CLIENT_NAME     VARCHAR(300),
+    INDUSTRY        VARCHAR(100),
+    DOMAIN          VARCHAR(100),
+    STATUS          VARCHAR(30) DEFAULT 'ACTIVE',
+    SCHEMA_NAME     VARCHAR(100),
+    ONBOARDED_AT    TIMESTAMP_NTZ(9) DEFAULT CURRENT_TIMESTAMP(),
+    IS_ACTIVE       BOOLEAN DEFAULT TRUE,
+    CONSTRAINT PK_CONFIG_CLIENTS PRIMARY KEY (CLIENT_CODE)
+);
+
+CREATE TABLE IF NOT EXISTS SNOPI_TRANSFORM._COMMON.DIM_EMPLOYEES (
+    EMPLOYEE_SK          NUMBER(38,0) NOT NULL AUTOINCREMENT START 1 INCREMENT 1 NOORDER,
+    EMPLOYEE_ID          VARCHAR(50) NOT NULL,
+    FULL_NAME            VARCHAR(200),
+    EMAIL                VARCHAR(200),
+    DEPARTMENT           VARCHAR(100),
+    DESIGNATION          VARCHAR(100),
+    SKILLS               ARRAY,
+    CERTIFICATIONS       ARRAY,
+    YEARS_OF_EXPERIENCE  NUMBER(3,1),
+    AVAILABILITY_STATUS  VARCHAR(20),
+    CREATED_AT           TIMESTAMP_NTZ(9) DEFAULT CURRENT_TIMESTAMP(),
+    UPDATED_AT           TIMESTAMP_NTZ(9) DEFAULT CURRENT_TIMESTAMP(),
+    RESOURCE_ROLE_TYPE   VARCHAR(50),
+    CURRENT_UTILIZATION  NUMBER(5,2),
+    ACTUAL_HOURS         NUMBER(8,2),
+    CAPACITY_HOURS       NUMBER(8,2),
+    IS_SHADOW            BOOLEAN DEFAULT FALSE,
+    BACKUP_RESOURCE      VARCHAR(200),
+    PERFORMANCE_RATING   NUMBER(3,2),
+    BENCH_START_DATE     DATE,
+    LAST_PROJECT_END_DATE DATE,
+    PROJECTS_COMPLETED   NUMBER(38,0) DEFAULT 0,
+    PROJECT_SUCCESS_RATE NUMBER(5,2),
+    UNIQUE_SKILLS        VARCHAR(1000),
+    PAST_PROJECTS_LIST   VARCHAR(5000),
+    PROFILE_EMBEDDING    VECTOR(FLOAT, 768),
+    CONSTRAINT PK_DIM_EMPLOYEES PRIMARY KEY (EMPLOYEE_SK)
+);
+
+CREATE TABLE IF NOT EXISTS SNOPI_TRANSFORM._COMMON.DIM_DOMAINS (
+    DOMAIN_SK     NUMBER(38,0) AUTOINCREMENT START 1 INCREMENT 1 NOORDER,
+    DOMAIN_NAME   VARCHAR(100),
+    DESCRIPTION   VARCHAR(500),
+    IS_ACTIVE     BOOLEAN DEFAULT TRUE
+);
+
+CREATE TABLE IF NOT EXISTS SNOPI_TRANSFORM._COMMON.DIM_TECH_STACK (
+    TECH_SK    NUMBER(38,0) AUTOINCREMENT START 1 INCREMENT 1 NOORDER,
+    TECH_NAME  VARCHAR(100),
+    CATEGORY   VARCHAR(50)
+);
+
+-- ═══════════════════════════════════════════════════════════════
+-- 4C. SNOPI_TRANSFORM._CLIENT_TEMPLATE
+--     (Clone this schema to create per-client schemas)
+-- ═══════════════════════════════════════════════════════════════
+
+CREATE TABLE IF NOT EXISTS SNOPI_TRANSFORM._CLIENT_TEMPLATE.DIM_PROJECTS (
+    PROJECT_SK      NUMBER(38,0) NOT NULL AUTOINCREMENT START 1 INCREMENT 1 NOORDER,
+    PROJECT_CODE    VARCHAR(20),
+    PROJECT_NAME    VARCHAR(300),
+    DOMAIN          VARCHAR(100),
+    TECH_STACK      ARRAY,
+    PROBLEM_TYPE    VARCHAR(100),
+    SCALE_INDICATOR VARCHAR(50),
+    START_DATE      DATE,
+    END_DATE        DATE,
+    STATUS          VARCHAR(30),
+    CONSTRAINT PK_DIM_PROJECTS PRIMARY KEY (PROJECT_SK)
+);
+
+CREATE TABLE IF NOT EXISTS SNOPI_TRANSFORM._CLIENT_TEMPLATE.DIM_DOCUMENTS (
+    DOCUMENT_SK   NUMBER(38,0) AUTOINCREMENT START 1 INCREMENT 1 NOORDER,
+    DOC_ID        VARCHAR(64),
+    PROJECT_CODE  VARCHAR(20),
+    RELATIVE_PATH VARCHAR(1000),
+    FILE_TYPE     VARCHAR(20),
+    FULL_TEXT     VARCHAR(16777216),
+    PAGE_COUNT    NUMBER(38,0),
+    PARSED_AT     TIMESTAMP_NTZ(9) DEFAULT CURRENT_TIMESTAMP()
+);
+
+CREATE TABLE IF NOT EXISTS SNOPI_TRANSFORM._CLIENT_TEMPLATE.DIM_SOLUTIONS (
+    SOLUTION_SK   NUMBER(38,0) AUTOINCREMENT START 1 INCREMENT 1 NOORDER,
+    SOLUTION_ID   VARCHAR(64),
+    PROJECT_CODE  VARCHAR(20),
+    TITLE         VARCHAR(500),
+    DESCRIPTION   VARCHAR(16777216),
+    DOMAIN        VARCHAR(100),
+    TECH_STACK    ARRAY,
+    CREATED_BY    VARCHAR(50),
+    CREATED_AT    DATE
+);
+
+CREATE TABLE IF NOT EXISTS SNOPI_TRANSFORM._CLIENT_TEMPLATE.DIM_MEETING_SUMMARIES (
+    MEETING_SK    NUMBER(38,0) AUTOINCREMENT START 1 INCREMENT 1 NOORDER,
+    MEETING_ID    VARCHAR(64),
+    PROJECT_CODE  VARCHAR(20),
+    MEETING_DATE  DATE,
+    ATTENDEES     ARRAY,
+    SUMMARY_TEXT  VARCHAR(16777216),
+    ACTION_ITEMS  ARRAY
+);
+
+CREATE TABLE IF NOT EXISTS SNOPI_TRANSFORM._CLIENT_TEMPLATE.FACT_CLIENT_FEEDBACK (
+    FEEDBACK_SK     NUMBER(38,0) AUTOINCREMENT START 1 INCREMENT 1 NOORDER,
+    PROJECT_CODE    VARCHAR(20),
+    FEEDBACK_DATE   DATE,
+    FEEDBACK_SOURCE VARCHAR(50),
+    FEEDBACK_TEXT   VARCHAR(16777216),
+    CLIENT_NAME     VARCHAR(200)
+);
+
+CREATE TABLE IF NOT EXISTS SNOPI_TRANSFORM._CLIENT_TEMPLATE.FACT_PROJECT_ASSIGNMENTS (
+    ASSIGNMENT_SK      NUMBER(38,0) AUTOINCREMENT START 1 INCREMENT 1 NOORDER,
+    EMPLOYEE_ID        VARCHAR(50),
+    PROJECT_CODE       VARCHAR(20),
+    ROLE_ON_PROJECT    VARCHAR(100),
+    START_DATE         DATE,
+    END_DATE           DATE,
+    PERFORMANCE_RATING NUMBER(2,1),
+    IS_ACTIVE          BOOLEAN DEFAULT TRUE
+);
+
+-- ═══════════════════════════════════════════════════════════════
+-- 4D. SNOPI_TRANSFORM._CONSOLIDATED
+-- ═══════════════════════════════════════════════════════════════
+
+CREATE TABLE IF NOT EXISTS SNOPI_TRANSFORM._CONSOLIDATED.ALL_PROJECTS (
+    CLIENT_CODE         VARCHAR(20),
+    PROJECT_SK          NUMBER(38,0),
+    PROJECT_CODE        VARCHAR(20),
+    PROJECT_NAME        VARCHAR(300),
+    DOMAIN              VARCHAR(100),
+    TECH_STACK          ARRAY,
+    PROBLEM_TYPE        VARCHAR(100),
+    SCALE_INDICATOR     VARCHAR(50),
+    START_DATE          DATE,
+    END_DATE            DATE,
+    STATUS              VARCHAR(30),
+    PROFILE_TEXT        VARCHAR(16777216),
+    CONSOLIDATED_AT     TIMESTAMP_NTZ(9) DEFAULT CURRENT_TIMESTAMP(),
+    PROJECT_ID          NUMBER(38,0) AUTOINCREMENT START 1 INCREMENT 1 NOORDER,
+    CLIENT_NAME         VARCHAR(300),
+    RAG_STATUS          VARCHAR(10) DEFAULT 'GREEN',
+    PROJECT_TIER        VARCHAR(20) DEFAULT 'TIER_2',
+    NPS_SCORE           NUMBER(5,1),
+    WEEKLY_CLIENT_RATING NUMBER(3,2),
+    EARNED_VALUE        NUMBER(15,2),
+    PLANNED_VALUE       NUMBER(15,2),
+    ORIGINAL_TASKS      NUMBER(38,0),
+    CURRENT_TASKS       NUMBER(38,0),
+    DELAYED_MILESTONES  NUMBER(38,0) DEFAULT 0,
+    TOTAL_MILESTONES    NUMBER(38,0) DEFAULT 0,
+    ESCALATION_STATUS   VARCHAR(20) DEFAULT 'NONE',
+    ESCALATION_RAISE_DATE DATE,
+    ANNUAL_REVENUE      NUMBER(15,2),
+    COST_TO_SERVE       NUMBER(15,2),
+    GROSS_PROFIT        NUMBER(15,2),
+    POC_NAME            VARCHAR(200),
+    PROJECT_START       DATE,
+    PROJECT_END         DATE,
+    RECENCY_DAYS        NUMBER(38,0)
+);
+
+ALTER TABLE SNOPI_TRANSFORM._CONSOLIDATED.ALL_PROJECTS SET CHANGE_TRACKING = TRUE;
+
+CREATE TABLE IF NOT EXISTS SNOPI_TRANSFORM._CONSOLIDATED.ALL_DOCUMENTS (
+    CLIENT_CODE         VARCHAR(20),
+    DOCUMENT_SK         NUMBER(38,0),
+    DOC_ID              VARCHAR(64),
+    PROJECT_CODE        VARCHAR(20),
+    RELATIVE_PATH       VARCHAR(1000),
+    FILE_TYPE           VARCHAR(20),
+    FULL_TEXT           VARCHAR(16777216),
+    PAGE_COUNT          NUMBER(38,0),
+    CONSOLIDATED_AT     TIMESTAMP_NTZ(9) DEFAULT CURRENT_TIMESTAMP(),
+    PROJECT_DESCRIPTION VARCHAR(16777216),
+    SOW_TEXT            VARCHAR(16777216),
+    PROJECT_NAME        VARCHAR(300)
+);
+
+ALTER TABLE SNOPI_TRANSFORM._CONSOLIDATED.ALL_DOCUMENTS SET CHANGE_TRACKING = TRUE;
+
+CREATE TABLE IF NOT EXISTS SNOPI_TRANSFORM._CONSOLIDATED.ALL_MEETINGS (
+    CLIENT_CODE     VARCHAR(20),
+    MEETING_SK      NUMBER(38,0),
+    MEETING_ID      VARCHAR(64),
+    PROJECT_CODE    VARCHAR(20),
+    MEETING_DATE    DATE,
+    ATTENDEES       ARRAY,
+    SUMMARY_TEXT    VARCHAR(16777216),
+    ACTION_ITEMS    ARRAY,
+    CONSOLIDATED_AT TIMESTAMP_NTZ(9) DEFAULT CURRENT_TIMESTAMP()
+);
+
+CREATE TABLE IF NOT EXISTS SNOPI_TRANSFORM._CONSOLIDATED.ALL_FEEDBACK (
+    CLIENT_CODE     VARCHAR(20),
+    FEEDBACK_SK     NUMBER(38,0),
+    PROJECT_CODE    VARCHAR(20),
+    FEEDBACK_DATE   DATE,
+    FEEDBACK_SOURCE VARCHAR(50),
+    FEEDBACK_TEXT   VARCHAR(16777216),
+    CLIENT_NAME     VARCHAR(200),
+    CONSOLIDATED_AT TIMESTAMP_NTZ(9) DEFAULT CURRENT_TIMESTAMP(),
+    TRANSCRIPT_TEXT VARCHAR(16777216),
+    INSIGHT_TYPE    VARCHAR(50),
+    CALL_DATE       DATE
+);
+
+CREATE TABLE IF NOT EXISTS SNOPI_TRANSFORM._CONSOLIDATED.ALL_ASSIGNMENTS (
+    CLIENT_CODE        VARCHAR(20),
+    ASSIGNMENT_SK      NUMBER(38,0),
+    EMPLOYEE_ID        VARCHAR(50),
+    PROJECT_CODE       VARCHAR(20),
+    ROLE_ON_PROJECT    VARCHAR(100),
+    START_DATE         DATE,
+    END_DATE           DATE,
+    PERFORMANCE_RATING NUMBER(2,1),
+    IS_ACTIVE          BOOLEAN,
+    CONSOLIDATED_AT    TIMESTAMP_NTZ(9) DEFAULT CURRENT_TIMESTAMP()
+);
+
+CREATE TABLE IF NOT EXISTS SNOPI_TRANSFORM._CONSOLIDATED.ALL_SOLUTIONS (
+    CLIENT_CODE     VARCHAR(20),
+    SOLUTION_SK     NUMBER(38,0),
+    SOLUTION_ID     VARCHAR(64),
+    PROJECT_CODE    VARCHAR(20),
+    TITLE           VARCHAR(500),
+    DESCRIPTION     VARCHAR(16777216),
+    DOMAIN          VARCHAR(100),
+    TECH_STACK      ARRAY,
+    CREATED_BY      VARCHAR(50),
+    CREATED_AT      DATE,
+    CONSOLIDATED_AT TIMESTAMP_NTZ(9) DEFAULT CURRENT_TIMESTAMP()
+);
+
+CREATE TABLE IF NOT EXISTS SNOPI_TRANSFORM._CONSOLIDATED.ALL_MILESTONES (
+    MILESTONE_SK    NUMBER(38,0) AUTOINCREMENT START 1 INCREMENT 1 NOORDER,
+    CLIENT_CODE     VARCHAR(20),
+    PROJECT_CODE    VARCHAR(20),
+    MILESTONE_NAME  VARCHAR(300),
+    MILESTONE_DATE  DATE,
+    IS_CRITICAL     BOOLEAN DEFAULT FALSE,
+    STATUS          VARCHAR(30) DEFAULT 'PENDING',
+    CONSOLIDATED_AT TIMESTAMP_NTZ(9) DEFAULT CURRENT_TIMESTAMP()
+);
+
+CREATE TABLE IF NOT EXISTS SNOPI_TRANSFORM._CONSOLIDATED.ALL_CHANGE_LOGS (
+    LOG_SK            NUMBER(38,0) AUTOINCREMENT START 1 INCREMENT 1 NOORDER,
+    CLIENT_CODE       VARCHAR(20),
+    PROJECT_CODE      VARCHAR(20),
+    PROJECT_NAME      VARCHAR(300),
+    RAID_TYPE         VARCHAR(20),
+    DESCRIPTION       VARCHAR(16777216),
+    STATUS            VARCHAR(30),
+    OWNER             VARCHAR(200),
+    DUE_DATE          DATE,
+    IMPACT_SCORE      NUMBER(3,1),
+    PROBABILITY_SCORE NUMBER(3,1),
+    COMMENT_TEXT      VARCHAR(16777216),
+    CREATED_AT        TIMESTAMP_NTZ(9) DEFAULT CURRENT_TIMESTAMP()
+);
+
+CREATE TABLE IF NOT EXISTS SNOPI_TRANSFORM._CONSOLIDATED.ALL_KNOWLEDGE_ITEMS (
+    ITEM_SK              NUMBER(38,0) AUTOINCREMENT START 1 INCREMENT 1 NOORDER,
+    CLIENT_CODE          VARCHAR(20),
+    PROJECT_CODE         VARCHAR(20),
+    ITEM_TYPE            VARCHAR(30),
+    COMPONENT_NAME       VARCHAR(500),
+    REUSE_COUNT          NUMBER(38,0) DEFAULT 0,
+    LAST_USED_PROJECT    VARCHAR(300),
+    ISSUE_PATTERN        VARCHAR(5000),
+    OCCURRENCE_COUNT     NUMBER(38,0) DEFAULT 0,
+    RECOMMENDED_SOLUTION VARCHAR(16777216),
+    CONSOLIDATED_AT      TIMESTAMP_NTZ(9) DEFAULT CURRENT_TIMESTAMP()
+);
+
+CREATE TABLE IF NOT EXISTS SNOPI_TRANSFORM._CONSOLIDATED.ALL_LEAVES (
+    LEAVE_SK        NUMBER(38,0) AUTOINCREMENT START 1 INCREMENT 1 NOORDER,
+    EMPLOYEE_ID     VARCHAR(50),
+    LEAVE_START     DATE,
+    LEAVE_END       DATE,
+    LEAVE_TYPE      VARCHAR(50),
+    CONSOLIDATED_AT TIMESTAMP_NTZ(9) DEFAULT CURRENT_TIMESTAMP()
+);
+
+CREATE TABLE IF NOT EXISTS SNOPI_TRANSFORM._CONSOLIDATED.ALL_SKILL_DEMAND (
+    SKILL_SK        NUMBER(38,0) AUTOINCREMENT START 1 INCREMENT 1 NOORDER,
+    SKILL_NAME      VARCHAR(200),
+    DEMAND_COUNT    NUMBER(38,0),
+    SUPPLY_COUNT    NUMBER(38,0),
+    AS_OF_DATE      DATE DEFAULT CURRENT_DATE(),
+    CONSOLIDATED_AT TIMESTAMP_NTZ(9) DEFAULT CURRENT_TIMESTAMP()
+);
+
+-- ═══════════════════════════════════════════════════════════════
+-- 4E. SNOPI_TRANSFORM._ML
+-- ═══════════════════════════════════════════════════════════════
+
+CREATE TABLE IF NOT EXISTS SNOPI_TRANSFORM._ML.PROJECT_EMBEDDINGS (
+    CLIENT_CODE   VARCHAR(20),
+    PROJECT_CODE  VARCHAR(20),
+    EMBEDDING     VECTOR(FLOAT, 1024),
+    MODEL_USED    VARCHAR(100) DEFAULT 'snowflake-arctic-embed-l-v2.0',
+    EMBEDDED_AT   TIMESTAMP_NTZ(9) DEFAULT CURRENT_TIMESTAMP(),
+    EMBEDDING_768 VECTOR(FLOAT, 768)
+);
+
+CREATE TABLE IF NOT EXISTS SNOPI_TRANSFORM._ML.SOLUTION_EMBEDDINGS (
+    SOLUTION_ID   VARCHAR(64),
+    CLIENT_CODE   VARCHAR(20),
+    PROJECT_CODE  VARCHAR(20),
+    EMBEDDING     VECTOR(FLOAT, 1024),
+    MODEL_USED    VARCHAR(100) DEFAULT 'snowflake-arctic-embed-l-v2.0',
+    EMBEDDED_AT   TIMESTAMP_NTZ(9) DEFAULT CURRENT_TIMESTAMP()
+);
+
+CREATE TABLE IF NOT EXISTS SNOPI_TRANSFORM._ML.DOCUMENT_CHUNKS (
+    CHUNK_ID      NUMBER(38,0) AUTOINCREMENT START 1 INCREMENT 1 NOORDER,
+    DOC_ID        VARCHAR(64),
+    CLIENT_CODE   VARCHAR(20),
+    PROJECT_CODE  VARCHAR(20),
+    CHUNK_INDEX   NUMBER(38,0),
+    CHUNK_TEXT    VARCHAR(8000),
+    EMBEDDING     VECTOR(FLOAT, 1024),
+    EMBEDDED_AT   TIMESTAMP_NTZ(9) DEFAULT CURRENT_TIMESTAMP()
+);
+
+CREATE TABLE IF NOT EXISTS SNOPI_TRANSFORM._ML.MEETING_CHUNKS (
+    CHUNK_ID      NUMBER(38,0) AUTOINCREMENT START 1 INCREMENT 1 NOORDER,
+    MEETING_ID    VARCHAR(64),
+    CLIENT_CODE   VARCHAR(20),
+    PROJECT_CODE  VARCHAR(20),
+    CHUNK_INDEX   NUMBER(38,0),
+    CHUNK_TEXT    VARCHAR(8000),
+    EMBEDDING     VECTOR(FLOAT, 1024),
+    EMBEDDED_AT   TIMESTAMP_NTZ(9) DEFAULT CURRENT_TIMESTAMP()
+);
+
+CREATE TABLE IF NOT EXISTS SNOPI_TRANSFORM._ML.SENTIMENT_SCORES (
+    FEEDBACK_SK     NUMBER(38,0),
+    CLIENT_CODE     VARCHAR(20),
+    PROJECT_CODE    VARCHAR(20),
+    SENTIMENT_SCORE FLOAT,
+    RISK_FLAG       BOOLEAN,
+    ANALYZED_AT     TIMESTAMP_NTZ(9) DEFAULT CURRENT_TIMESTAMP()
+);
+
+CREATE TABLE IF NOT EXISTS SNOPI_TRANSFORM._ML.MEETING_SENTIMENT (
+    MEETING_SK        NUMBER(38,0),
+    CLIENT_CODE       VARCHAR(20),
+    PROJECT_CODE      VARCHAR(20),
+    MEETING_DATE      DATE,
+    OVERALL_SENTIMENT VARCHAR(20),
+    ASPECT_SCORES     VARIANT,
+    RISK_FLAG         BOOLEAN,
+    ANALYZED_AT       TIMESTAMP_NTZ(9) DEFAULT CURRENT_TIMESTAMP()
+);
+
+CREATE TABLE IF NOT EXISTS SNOPI_TRANSFORM._ML.SENTIMENT_TREND (
+    CLIENT_CODE     VARCHAR(20),
+    PROJECT_CODE    VARCHAR(20),
+    PERIOD_START    DATE,
+    PERIOD_END      DATE,
+    AVG_SENTIMENT   FLOAT,
+    MEETING_COUNT   NUMBER(38,0),
+    TREND_DIRECTION VARCHAR(20),
+    ALERT_LEVEL     VARCHAR(20),
+    COMPUTED_AT     TIMESTAMP_NTZ(9) DEFAULT CURRENT_TIMESTAMP()
+);
+
+CREATE TABLE IF NOT EXISTS SNOPI_TRANSFORM._ML.OPPORTUNITY_SIGNALS (
+    SIGNAL_ID          NUMBER(38,0) AUTOINCREMENT START 1 INCREMENT 1 NOORDER,
+    CLIENT_CODE        VARCHAR(20),
+    PROJECT_CODE       VARCHAR(20),
+    MEETING_ID         VARCHAR(64),
+    SIGNAL_TYPE        VARCHAR(50),
+    SIGNAL_TEXT        VARCHAR(5000),
+    CONFIDENCE         FLOAT,
+    RECOMMENDED_ACTION VARCHAR(1000),
+    DETECTED_AT        TIMESTAMP_NTZ(9) DEFAULT CURRENT_TIMESTAMP()
+);
+
+CREATE TABLE IF NOT EXISTS SNOPI_TRANSFORM._ML.DOCUMENT_CLASSIFICATIONS (
+    DOC_ID        VARCHAR(64),
+    CLIENT_CODE   VARCHAR(20),
+    PROJECT_CODE  VARCHAR(20),
+    CLASSIFICATION VARIANT,
+    CLASSIFIED_AT TIMESTAMP_NTZ(9) DEFAULT CURRENT_TIMESTAMP()
+);
+
+CREATE TABLE IF NOT EXISTS SNOPI_TRANSFORM._ML.SKILL_MATCH_SCORES (
+    EMPLOYEE_ID   VARCHAR(50),
+    CLIENT_CODE   VARCHAR(20),
+    PROJECT_CODE  VARCHAR(20),
+    MATCH_SCORE   FLOAT,
+    MATCH_DETAILS VARIANT,
+    SCORED_AT     TIMESTAMP_NTZ(9) DEFAULT CURRENT_TIMESTAMP()
+);
+
+-- ═══════════════════════════════════════════════════════════════
+-- 4F. SNOPI_CONSUME.PROJECT_MANAGEMENT
+-- ═══════════════════════════════════════════════════════════════
+
+CREATE TABLE IF NOT EXISTS SNOPI_CONSUME.PROJECT_MANAGEMENT.PROJECT_MASTER (
+    PROJECT_ID                   NUMBER(38,0),
+    PROJECT_NAME                 VARCHAR(200),
+    CLIENT_NAME                  VARCHAR(200),
+    PROJECT_TIER                 VARCHAR(20),
+    RAG_STATUS                   VARCHAR(10),
+    REVENUE_CURRENT              NUMBER(15,2),
+    REVENUE_PREVIOUS             NUMBER(15,2),
+    GROSS_PROFIT                 NUMBER(15,2),
+    ESCALATION_STATUS            VARCHAR(20),
+    UNBILLED_AMOUNT              NUMBER(15,2),
+    DAYS_UNBILLED                NUMBER(38,0),
+    EARNED_VALUE                 NUMBER(15,2),
+    PLANNED_VALUE                NUMBER(15,2),
+    CURRENT_TASKS                NUMBER(38,0),
+    ORIGINAL_TASKS               NUMBER(38,0),
+    ORIGINAL_SCOPE_POINTS        NUMBER(38,0),
+    DELIVERED_POINTS             NUMBER(38,0),
+    CREATED_AT                   TIMESTAMP_NTZ(9) DEFAULT CURRENT_TIMESTAMP(),
+    TOTAL_MILESTONES             NUMBER(38,0),
+    DELAYED_MILESTONES           NUMBER(38,0),
+    RAID_LAST_UPDATED            DATE,
+    ESCALATION_RAISE_DATE        DATE,
+    ESCALATION_RESOLUTION_DATE   DATE,
+    TECH_STACK                   VARCHAR(200),
+    IS_CORE_STACK                BOOLEAN,
+    ARCH_DOC_STATUS              VARCHAR(20),
+    SOW_ESTIMATED_HOURS          NUMBER(10,2),
+    ACTUAL_HOURS_LOGGED          NUMBER(10,2),
+    BILLABLE_HOURS_UNINVOICED    NUMBER(10,2),
+    HOURLY_RATE                  NUMBER(10,2),
+    PLANNED_MONTHLY_BILLING      NUMBER(15,2)
+);
+
+CREATE TABLE IF NOT EXISTS SNOPI_CONSUME.PROJECT_MANAGEMENT.CHANGE_LOGS (
+    LOG_ID            NUMBER(38,0),
+    PROJECT_NAME      VARCHAR(200),
+    RAID_TYPE         VARCHAR(50),
+    DESCRIPTION       VARCHAR(16777216),
+    STATUS            VARCHAR(50),
+    OWNER             VARCHAR(200),
+    DUE_DATE          DATE,
+    COMMENT_TEXT      VARCHAR(16777216),
+    CREATED_AT        TIMESTAMP_NTZ(9) DEFAULT CURRENT_TIMESTAMP(),
+    IMPACT_SCORE      NUMBER(38,0),
+    PROBABILITY_SCORE NUMBER(38,0),
+    WEEK_NUMBER       NUMBER(38,0),
+    TECH_STACK        VARCHAR(200),
+    ROOT_CAUSE        VARCHAR(200)
+);
+
+CREATE TABLE IF NOT EXISTS SNOPI_CONSUME.PROJECT_MANAGEMENT.CRITICAL_MILESTONES (
+    MILESTONE_ID    NUMBER(38,0),
+    PROJECT_ID      NUMBER(38,0),
+    MILESTONE_NAME  VARCHAR(200),
+    MILESTONE_DATE  DATE,
+    IS_CRITICAL     BOOLEAN
+);
+
+-- ═══════════════════════════════════════════════════════════════
+-- 4G. SNOPI_CONSUME.DELIVERY
+-- ═══════════════════════════════════════════════════════════════
+
+CREATE TABLE IF NOT EXISTS SNOPI_CONSUME.DELIVERY.PROJECT_DOCS (
+    DOC_ID              NUMBER(38,0),
+    PROJECT_ID          NUMBER(38,0),
+    PROJECT_NAME        VARCHAR(200),
+    PROJECT_DESCRIPTION VARCHAR(16777216),
+    SOW_TEXT            VARCHAR(16777216),
+    DOC_EMBEDDING       VECTOR(FLOAT, 768)
+);
+
+CREATE TABLE IF NOT EXISTS SNOPI_CONSUME.DELIVERY.KNOWLEDGE_BASE (
+    KB_ID                NUMBER(38,0),
+    COMPONENT_NAME       VARCHAR(200),
+    COMPONENT_TYPE       VARCHAR(50),
+    REUSE_COUNT          NUMBER(38,0),
+    LAST_USED_PROJECT    VARCHAR(200),
+    ISSUE_TYPE           VARCHAR(50),
+    ISSUE_PATTERN        VARCHAR(500),
+    OCCURRENCE_COUNT     NUMBER(38,0),
+    RECOMMENDED_SOLUTION VARCHAR(16777216)
+);
+
+-- ═══════════════════════════════════════════════════════════════
+-- 4H. SNOPI_CONSUME._INTELLIGENCE
+-- ═══════════════════════════════════════════════════════════════
+
+CREATE TABLE IF NOT EXISTS SNOPI_CONSUME._INTELLIGENCE.PROJECT_SIMILARITY_RESULTS (
+    QUERY_ID          NUMBER(38,0) AUTOINCREMENT START 1 INCREMENT 1 NOORDER,
+    INPUT_DESCRIPTION VARCHAR(16777216),
+    INPUT_EMBEDDING   VECTOR(FLOAT, 1024),
+    RESULTS           VARIANT,
+    QUERIED_AT        TIMESTAMP_NTZ(9) DEFAULT CURRENT_TIMESTAMP()
+);
+
+CREATE TABLE IF NOT EXISTS SNOPI_CONSUME._INTELLIGENCE.SENTIMENT_ALERTS (
+    ALERT_ID           NUMBER(38,0) AUTOINCREMENT START 1 INCREMENT 1 NOORDER,
+    CLIENT_CODE        VARCHAR(20),
+    PROJECT_CODE       VARCHAR(20),
+    CLIENT_NAME        VARCHAR(300),
+    ALERT_TYPE         VARCHAR(20),
+    AVG_SENTIMENT      FLOAT,
+    MEETING_COUNT      NUMBER(38,0),
+    TREND_DIRECTION    VARCHAR(20),
+    AI_DIAGNOSIS       VARCHAR(16777216),
+    RECOMMENDED_ACTION VARCHAR(16777216),
+    DETECTED_AT        TIMESTAMP_NTZ(9) DEFAULT CURRENT_TIMESTAMP(),
+    IS_ACTIONED        BOOLEAN DEFAULT FALSE
+);
+
+CREATE TABLE IF NOT EXISTS SNOPI_CONSUME._INTELLIGENCE.OPPORTUNITY_ALERTS (
+    ALERT_ID          NUMBER(38,0) AUTOINCREMENT START 1 INCREMENT 1 NOORDER,
+    CLIENT_CODE       VARCHAR(20),
+    PROJECT_CODE      VARCHAR(20),
+    CLIENT_NAME       VARCHAR(300),
+    SIGNAL_TYPE       VARCHAR(50),
+    SIGNAL_SUMMARY    VARCHAR(16777216),
+    CONFIDENCE        FLOAT,
+    AI_RECOMMENDATION VARCHAR(16777216),
+    SOURCE_TEXT       VARCHAR(16777216),
+    DETECTED_AT       TIMESTAMP_NTZ(9) DEFAULT CURRENT_TIMESTAMP(),
+    IS_ACTIONED       BOOLEAN DEFAULT FALSE
+);
+
+CREATE TABLE IF NOT EXISTS SNOPI_CONSUME._INTELLIGENCE.UNIFIED_RECOMMENDATIONS (
+    RECOMMENDATION_ID   NUMBER(38,0) AUTOINCREMENT START 1 INCREMENT 1 NOORDER,
+    CLIENT_CODE         VARCHAR(20),
+    PROJECT_CODE        VARCHAR(20),
+    RECOMMENDATION_TYPE VARCHAR(50),
+    TITLE               VARCHAR(500),
+    DETAILS             VARCHAR(16777216),
+    PRIORITY            VARCHAR(20),
+    SOURCE_SIGNALS      VARIANT,
+    CREATED_AT          TIMESTAMP_NTZ(9) DEFAULT CURRENT_TIMESTAMP(),
+    IS_ACTIONED         BOOLEAN DEFAULT FALSE
+);
+
+-- ═══════════════════════════════════════════════════════════════
+-- 4I. SNOPI_CONSUME._METADATA
+-- ═══════════════════════════════════════════════════════════════
+
+CREATE TABLE IF NOT EXISTS SNOPI_CONSUME._METADATA.FILE_INGESTION_LOG (
+    LOG_ID        NUMBER(38,0) AUTOINCREMENT START 1 INCREMENT 1 NOORDER,
+    SOURCE_SCHEMA VARCHAR(100),
+    CLIENT_CODE   VARCHAR(20),
+    RELATIVE_PATH VARCHAR(1000),
+    FILE_TYPE     VARCHAR(20),
+    FILE_SIZE     NUMBER(38,0),
+    STATUS        VARCHAR(20),
+    ERROR_MESSAGE VARCHAR(5000),
+    INGESTED_AT   TIMESTAMP_NTZ(9) DEFAULT CURRENT_TIMESTAMP(),
+    PARSED_AT     TIMESTAMP_NTZ(9),
+    ENRICHED_AT   TIMESTAMP_NTZ(9)
+);
+
+CREATE TABLE IF NOT EXISTS SNOPI_CONSUME._METADATA.CONSOLIDATION_LOG (
+    LOG_ID           NUMBER(38,0) AUTOINCREMENT START 1 INCREMENT 1 NOORDER,
+    CLIENT_CODE      VARCHAR(20),
+    TARGET_TABLE     VARCHAR(200),
+    ROWS_INSERTED    NUMBER(38,0),
+    ROWS_UPDATED     NUMBER(38,0),
+    ROWS_FAILED      NUMBER(38,0),
+    EXECUTED_AT      TIMESTAMP_NTZ(9) DEFAULT CURRENT_TIMESTAMP(),
+    DURATION_SECONDS NUMBER(38,0)
+);
+
+CREATE TABLE IF NOT EXISTS SNOPI_CONSUME._METADATA.PIPELINE_RUN_LOG (
+    RUN_ID            NUMBER(38,0) AUTOINCREMENT START 1 INCREMENT 1 NOORDER,
+    TASK_NAME         VARCHAR(200),
+    CLIENT_CODE       VARCHAR(20),
+    RUN_STATUS        VARCHAR(20),
+    START_TIME        TIMESTAMP_NTZ(9),
+    END_TIME          TIMESTAMP_NTZ(9),
+    RECORDS_PROCESSED NUMBER(38,0),
+    ERROR_MESSAGE     VARCHAR(5000)
+);
+
+CREATE TABLE IF NOT EXISTS SNOPI_CONSUME._METADATA.STREAMLIT_CODE_BACKUP (
+    FULL_CODE   VARCHAR(16777216),
+    EXPORTED_AT TIMESTAMP_LTZ(9)
+);
+
+
+/******************************************************************************
+ *  SECTION 5: VIEWS
+ ******************************************************************************
+ *
+ *  INSTRUCTIONS:
+ *  1. Execute as SYSADMIN.
+ *  2. Views serve the consume layer for each persona.
+ *  3. All views use fully-qualified references back to SNOPI_TRANSFORM.
+ *
+ ******************************************************************************/
+
+USE ROLE SYSADMIN;
+
+-- ═══════════════════════════════════════════════════════════════
+-- 5A. SNOPI_CONSUME.PROJECT_MANAGEMENT VIEWS
+-- ═══════════════════════════════════════════════════════════════
+
+CREATE OR REPLACE VIEW SNOPI_CONSUME.PROJECT_MANAGEMENT.VW_PROJECT_MASTER AS
+SELECT
+    p.PROJECT_ID, p.PROJECT_CODE, p.PROJECT_NAME,
+    COALESCE(p.CLIENT_NAME, c.CLIENT_NAME) AS CLIENT_NAME,
+    p.RAG_STATUS, p.PROJECT_TIER,
+    ARRAY_TO_STRING(p.TECH_STACK, ', ') AS TECH_STACK,
+    p.NPS_SCORE, p.WEEKLY_CLIENT_RATING,
+    p.EARNED_VALUE, p.PLANNED_VALUE,
+    p.ORIGINAL_TASKS, p.CURRENT_TASKS,
+    p.DELAYED_MILESTONES, p.TOTAL_MILESTONES,
+    p.ESCALATION_STATUS, p.ESCALATION_RAISE_DATE,
+    p.ANNUAL_REVENUE, p.COST_TO_SERVE, p.GROSS_PROFIT,
+    p.POC_NAME, p.PROJECT_START, p.PROJECT_END
+FROM SNOPI_TRANSFORM._CONSOLIDATED.ALL_PROJECTS p
+LEFT JOIN SNOPI_TRANSFORM._COMMON.CONFIG_CLIENTS c ON p.CLIENT_CODE = c.CLIENT_CODE;
+
+CREATE OR REPLACE VIEW SNOPI_CONSUME.PROJECT_MANAGEMENT.VW_CRITICAL_MILESTONES AS
+SELECT
+    m.MILESTONE_SK AS MILESTONE_SK,
+    p.PROJECT_ID AS PROJECT_ID,
+    m.PROJECT_CODE AS PROJECT_CODE,
+    m.MILESTONE_NAME, m.MILESTONE_DATE, m.IS_CRITICAL, m.STATUS
+FROM SNOPI_TRANSFORM._CONSOLIDATED.ALL_MILESTONES m
+JOIN SNOPI_TRANSFORM._CONSOLIDATED.ALL_PROJECTS p
+    ON m.CLIENT_CODE = p.CLIENT_CODE AND m.PROJECT_CODE = p.PROJECT_CODE;
+
+CREATE OR REPLACE VIEW SNOPI_CONSUME.PROJECT_MANAGEMENT.V_MY_PROJECTS AS
+SELECT p.CLIENT_CODE, p.PROJECT_CODE, p.PROJECT_NAME, p.DOMAIN, p.TECH_STACK, p.STATUS, p.START_DATE, p.END_DATE, c.CLIENT_NAME, c.INDUSTRY
+FROM SNOPI_TRANSFORM._CONSOLIDATED.ALL_PROJECTS p
+JOIN SNOPI_TRANSFORM._COMMON.CONFIG_CLIENTS c ON p.CLIENT_CODE = c.CLIENT_CODE;
+
+CREATE OR REPLACE VIEW SNOPI_CONSUME.PROJECT_MANAGEMENT.V_SIMILAR_PAST_PROJECTS AS
+SELECT a.PROJECT_CODE AS SOURCE_PROJECT, a.PROJECT_NAME AS SOURCE_NAME, a.CLIENT_CODE AS SOURCE_CLIENT,
+  b.PROJECT_CODE AS MATCH_PROJECT, b.PROJECT_NAME AS MATCH_NAME, b.CLIENT_CODE AS MATCH_CLIENT, b.DOMAIN, b.TECH_STACK,
+  VECTOR_COSINE_SIMILARITY(ea.EMBEDDING, eb.EMBEDDING) AS SIMILARITY
+FROM SNOPI_TRANSFORM._CONSOLIDATED.ALL_PROJECTS a
+JOIN SNOPI_TRANSFORM._ML.PROJECT_EMBEDDINGS ea ON a.PROJECT_CODE = ea.PROJECT_CODE AND a.CLIENT_CODE = ea.CLIENT_CODE
+JOIN SNOPI_TRANSFORM._ML.PROJECT_EMBEDDINGS eb ON ea.PROJECT_CODE != eb.PROJECT_CODE
+JOIN SNOPI_TRANSFORM._CONSOLIDATED.ALL_PROJECTS b ON eb.PROJECT_CODE = b.PROJECT_CODE AND eb.CLIENT_CODE = b.CLIENT_CODE
+WHERE VECTOR_COSINE_SIMILARITY(ea.EMBEDDING, eb.EMBEDDING) > 0.7;
+
+CREATE OR REPLACE VIEW SNOPI_CONSUME.PROJECT_MANAGEMENT.V_RECOMMENDED_RESOURCES AS
+SELECT e.EMPLOYEE_ID, e.FULL_NAME, e.SKILLS, e.YEARS_OF_EXPERIENCE, e.AVAILABILITY_STATUS, sm.CLIENT_CODE, sm.PROJECT_CODE, sm.MATCH_SCORE
+FROM SNOPI_TRANSFORM._COMMON.DIM_EMPLOYEES e
+JOIN SNOPI_TRANSFORM._ML.SKILL_MATCH_SCORES sm ON e.EMPLOYEE_ID = sm.EMPLOYEE_ID
+WHERE e.AVAILABILITY_STATUS = 'AVAILABLE' ORDER BY sm.MATCH_SCORE DESC;
+
+CREATE OR REPLACE VIEW SNOPI_CONSUME.PROJECT_MANAGEMENT.V_PROJECT_TIMELINE AS
+SELECT a.CLIENT_CODE, a.PROJECT_CODE, a.EMPLOYEE_ID, e.FULL_NAME, a.ROLE_ON_PROJECT, a.START_DATE, a.END_DATE, a.PERFORMANCE_RATING, a.IS_ACTIVE
+FROM SNOPI_TRANSFORM._CONSOLIDATED.ALL_ASSIGNMENTS a
+JOIN SNOPI_TRANSFORM._COMMON.DIM_EMPLOYEES e ON a.EMPLOYEE_ID = e.EMPLOYEE_ID;
+
+-- ═══════════════════════════════════════════════════════════════
+-- 5B. SNOPI_CONSUME.LEADERSHIP VIEWS
+-- ═══════════════════════════════════════════════════════════════
+
+CREATE OR REPLACE VIEW SNOPI_CONSUME.LEADERSHIP.VW_CLIENT_INSIGHTS AS
+SELECT
+    f.FEEDBACK_SK, COALESCE(f.CLIENT_NAME, c.CLIENT_NAME) AS CLIENT_NAME,
+    f.FEEDBACK_TEXT AS INSIGHT_TEXT,
+    COALESCE(f.CALL_DATE, f.FEEDBACK_DATE) AS CALL_DATE,
+    f.TRANSCRIPT_TEXT, COALESCE(f.INSIGHT_TYPE, f.FEEDBACK_SOURCE) AS INSIGHT_TYPE,
+    f.CONSOLIDATED_AT AS CREATED_AT
+FROM SNOPI_TRANSFORM._CONSOLIDATED.ALL_FEEDBACK f
+LEFT JOIN SNOPI_TRANSFORM._COMMON.CONFIG_CLIENTS c ON f.CLIENT_CODE = c.CLIENT_CODE;
+
+CREATE OR REPLACE VIEW SNOPI_CONSUME.LEADERSHIP.V_PORTFOLIO_HEALTH AS
+SELECT c.CLIENT_CODE, c.CLIENT_NAME, c.INDUSTRY,
+  COUNT(DISTINCT p.PROJECT_CODE) AS PROJECT_COUNT, COUNT(DISTINCT a.EMPLOYEE_ID) AS TOTAL_TEAM_SIZE,
+  AVG(a.PERFORMANCE_RATING) AS AVG_PERFORMANCE, COUNT(DISTINCT f.FEEDBACK_SK) AS FEEDBACK_COUNT
+FROM SNOPI_TRANSFORM._COMMON.CONFIG_CLIENTS c
+LEFT JOIN SNOPI_TRANSFORM._CONSOLIDATED.ALL_PROJECTS p ON c.CLIENT_CODE = p.CLIENT_CODE
+LEFT JOIN SNOPI_TRANSFORM._CONSOLIDATED.ALL_ASSIGNMENTS a ON p.CLIENT_CODE = a.CLIENT_CODE AND p.PROJECT_CODE = a.PROJECT_CODE AND a.IS_ACTIVE = TRUE
+LEFT JOIN SNOPI_TRANSFORM._CONSOLIDATED.ALL_FEEDBACK f ON p.CLIENT_CODE = f.CLIENT_CODE AND p.PROJECT_CODE = f.PROJECT_CODE
+WHERE c.IS_ACTIVE = TRUE GROUP BY c.CLIENT_CODE, c.CLIENT_NAME, c.INDUSTRY;
+
+CREATE OR REPLACE VIEW SNOPI_CONSUME.LEADERSHIP.V_SENTIMENT_ALERTS AS
+SELECT st.CLIENT_CODE, st.PROJECT_CODE, c.CLIENT_NAME, st.PERIOD_START, st.PERIOD_END, st.MEETING_COUNT, st.TREND_DIRECTION, st.ALERT_LEVEL, st.COMPUTED_AT
+FROM SNOPI_TRANSFORM._ML.SENTIMENT_TREND st
+JOIN SNOPI_TRANSFORM._COMMON.CONFIG_CLIENTS c ON st.CLIENT_CODE = c.CLIENT_CODE
+WHERE st.ALERT_LEVEL IN ('WARNING', 'CRITICAL')
+ORDER BY CASE st.ALERT_LEVEL WHEN 'CRITICAL' THEN 1 WHEN 'WARNING' THEN 2 END;
+
+CREATE OR REPLACE VIEW SNOPI_CONSUME.LEADERSHIP.V_OPPORTUNITY_PIPELINE AS
+SELECT os.SIGNAL_TYPE, os.CLIENT_CODE, os.PROJECT_CODE, c.CLIENT_NAME, os.SIGNAL_TEXT, os.CONFIDENCE, os.RECOMMENDED_ACTION, os.DETECTED_AT
+FROM SNOPI_TRANSFORM._ML.OPPORTUNITY_SIGNALS os
+JOIN SNOPI_TRANSFORM._COMMON.CONFIG_CLIENTS c ON os.CLIENT_CODE = c.CLIENT_CODE
+WHERE os.CONFIDENCE >= 0.6 ORDER BY os.CONFIDENCE DESC;
+
+CREATE OR REPLACE VIEW SNOPI_CONSUME.LEADERSHIP.V_REVENUE_AT_RISK AS
+SELECT st.CLIENT_CODE, c.CLIENT_NAME, st.PROJECT_CODE, st.ALERT_LEVEL, st.TREND_DIRECTION, st.MEETING_COUNT, os.SIGNAL_COUNT, os.TOP_SIGNAL
+FROM SNOPI_TRANSFORM._ML.SENTIMENT_TREND st
+JOIN SNOPI_TRANSFORM._COMMON.CONFIG_CLIENTS c ON st.CLIENT_CODE = c.CLIENT_CODE
+LEFT JOIN (SELECT CLIENT_CODE, PROJECT_CODE, COUNT(*) AS SIGNAL_COUNT, MAX_BY(SIGNAL_TEXT, CONFIDENCE) AS TOP_SIGNAL FROM SNOPI_TRANSFORM._ML.OPPORTUNITY_SIGNALS WHERE SIGNAL_TYPE IN ('ESCALATION_RISK', 'SCOPE_EXPANSION') GROUP BY CLIENT_CODE, PROJECT_CODE) os ON st.CLIENT_CODE = os.CLIENT_CODE AND st.PROJECT_CODE = os.PROJECT_CODE
+WHERE st.ALERT_LEVEL IN ('WARNING', 'CRITICAL');
+
+-- ═══════════════════════════════════════════════════════════════
+-- 5C. SNOPI_CONSUME.DELIVERY VIEWS
+-- ═══════════════════════════════════════════════════════════════
+
+CREATE OR REPLACE VIEW SNOPI_CONSUME.DELIVERY.VW_PROJECT_DOCS AS
+SELECT
+    d.DOCUMENT_SK, p.PROJECT_ID, d.PROJECT_CODE,
+    COALESCE(d.PROJECT_NAME, p.PROJECT_NAME) AS PROJECT_NAME,
+    d.PROJECT_DESCRIPTION, d.SOW_TEXT,
+    pe.EMBEDDING_768 AS DOC_EMBEDDING
+FROM SNOPI_TRANSFORM._CONSOLIDATED.ALL_DOCUMENTS d
+JOIN SNOPI_TRANSFORM._CONSOLIDATED.ALL_PROJECTS p
+    ON d.CLIENT_CODE = p.CLIENT_CODE AND d.PROJECT_CODE = p.PROJECT_CODE
+LEFT JOIN SNOPI_TRANSFORM._ML.PROJECT_EMBEDDINGS pe
+    ON d.CLIENT_CODE = pe.CLIENT_CODE AND d.PROJECT_CODE = pe.PROJECT_CODE
+QUALIFY ROW_NUMBER() OVER (PARTITION BY d.CLIENT_CODE, d.PROJECT_CODE ORDER BY d.CONSOLIDATED_AT DESC) = 1;
+
+CREATE OR REPLACE VIEW SNOPI_CONSUME.DELIVERY.VW_KNOWLEDGE_BASE AS
+SELECT
+    k.ITEM_SK, k.ITEM_TYPE AS COMPONENT_TYPE, k.ITEM_TYPE AS ISSUE_TYPE,
+    k.COMPONENT_NAME, k.REUSE_COUNT, k.LAST_USED_PROJECT,
+    k.ISSUE_PATTERN, k.OCCURRENCE_COUNT, k.RECOMMENDED_SOLUTION,
+    k.CLIENT_CODE, k.PROJECT_CODE
+FROM SNOPI_TRANSFORM._CONSOLIDATED.ALL_KNOWLEDGE_ITEMS k;
+
+CREATE OR REPLACE VIEW SNOPI_CONSUME.DELIVERY.V_SOLUTION_CATALOG AS
+SELECT s.CLIENT_CODE, s.PROJECT_CODE, s.TITLE, s.DESCRIPTION, s.DOMAIN, s.TECH_STACK, s.CREATED_BY, s.CREATED_AT, c.CLIENT_NAME
+FROM SNOPI_TRANSFORM._CONSOLIDATED.ALL_SOLUTIONS s
+JOIN SNOPI_TRANSFORM._COMMON.CONFIG_CLIENTS c ON s.CLIENT_CODE = c.CLIENT_CODE;
+
+CREATE OR REPLACE VIEW SNOPI_CONSUME.DELIVERY.V_SIMILAR_SOLUTIONS AS
+SELECT a.SOLUTION_ID AS SOURCE_SOLUTION, a.TITLE AS SOURCE_TITLE, a.CLIENT_CODE AS SOURCE_CLIENT, a.PROJECT_CODE AS SOURCE_PROJECT,
+  b.SOLUTION_ID AS MATCH_SOLUTION, b.TITLE AS MATCH_TITLE, b.CLIENT_CODE AS MATCH_CLIENT, b.PROJECT_CODE AS MATCH_PROJECT, b.DOMAIN,
+  VECTOR_COSINE_SIMILARITY(ea.EMBEDDING, eb.EMBEDDING) AS SIMILARITY
+FROM SNOPI_TRANSFORM._CONSOLIDATED.ALL_SOLUTIONS a
+JOIN SNOPI_TRANSFORM._ML.SOLUTION_EMBEDDINGS ea ON a.SOLUTION_ID = ea.SOLUTION_ID
+JOIN SNOPI_TRANSFORM._ML.SOLUTION_EMBEDDINGS eb ON ea.SOLUTION_ID != eb.SOLUTION_ID
+JOIN SNOPI_TRANSFORM._CONSOLIDATED.ALL_SOLUTIONS b ON eb.SOLUTION_ID = b.SOLUTION_ID
+WHERE VECTOR_COSINE_SIMILARITY(ea.EMBEDDING, eb.EMBEDDING) > 0.75;
+
+CREATE OR REPLACE VIEW SNOPI_CONSUME.DELIVERY.V_KNOWLEDGE_BASE AS
+SELECT d.CLIENT_CODE, d.PROJECT_CODE, d.RELATIVE_PATH, d.FILE_TYPE, d.PAGE_COUNT, dc.CLASSIFICATION, c.CLIENT_NAME
+FROM SNOPI_TRANSFORM._CONSOLIDATED.ALL_DOCUMENTS d
+LEFT JOIN SNOPI_TRANSFORM._ML.DOCUMENT_CLASSIFICATIONS dc ON d.DOC_ID = dc.DOC_ID
+JOIN SNOPI_TRANSFORM._COMMON.CONFIG_CLIENTS c ON d.CLIENT_CODE = c.CLIENT_CODE;
+
+CREATE OR REPLACE VIEW SNOPI_CONSUME.DELIVERY.V_TEAM_ASSIGNMENTS AS
+SELECT a.CLIENT_CODE, a.PROJECT_CODE, a.EMPLOYEE_ID, e.FULL_NAME, e.SKILLS, e.DESIGNATION, a.ROLE_ON_PROJECT, a.START_DATE, a.END_DATE, a.PERFORMANCE_RATING, a.IS_ACTIVE
+FROM SNOPI_TRANSFORM._CONSOLIDATED.ALL_ASSIGNMENTS a
+JOIN SNOPI_TRANSFORM._COMMON.DIM_EMPLOYEES e ON a.EMPLOYEE_ID = e.EMPLOYEE_ID;
+
+-- ═══════════════════════════════════════════════════════════════
+-- 5D. SNOPI_CONSUME.HR_RESOURCE_MGMT VIEWS
+-- ═══════════════════════════════════════════════════════════════
+
+CREATE OR REPLACE VIEW SNOPI_CONSUME.HR_RESOURCE_MGMT.VW_RESOURCE_PLANNER AS
+SELECT
+    e.EMPLOYEE_SK AS RESOURCE_ID, e.FULL_NAME AS RESOURCE_NAME,
+    ARRAY_TO_STRING(e.SKILLS, ', ') AS SKILLS, e.DESIGNATION AS ROLE,
+    e.RESOURCE_ROLE_TYPE, e.AVAILABILITY_STATUS AS STATUS,
+    e.CURRENT_UTILIZATION, e.ACTUAL_HOURS, e.CAPACITY_HOURS,
+    e.IS_SHADOW, e.BACKUP_RESOURCE, e.PERFORMANCE_RATING,
+    e.BENCH_START_DATE, e.LAST_PROJECT_END_DATE
+FROM SNOPI_TRANSFORM._COMMON.DIM_EMPLOYEES e;
+
+CREATE OR REPLACE VIEW SNOPI_CONSUME.HR_RESOURCE_MGMT.VW_KNOWLEDGE_PROFILES AS
+SELECT
+    e.EMPLOYEE_SK AS RESOURCE_ID, e.FULL_NAME AS RESOURCE_NAME,
+    ARRAY_TO_STRING(e.SKILLS, ', ') AS SKILLS,
+    e.YEARS_OF_EXPERIENCE AS EXPERIENCE_YEARS,
+    COALESCE(
+        (SELECT AVG(a2.PERFORMANCE_RATING) FROM SNOPI_TRANSFORM._CONSOLIDATED.ALL_ASSIGNMENTS a2
+         WHERE a2.EMPLOYEE_ID = e.EMPLOYEE_ID AND a2.PERFORMANCE_RATING IS NOT NULL),
+        e.PERFORMANCE_RATING
+    ) AS AVG_PROJECT_RATING,
+    ARRAY_TO_STRING(e.CERTIFICATIONS, ', ') AS CERTIFICATIONS,
+    e.UNIQUE_SKILLS, e.PAST_PROJECTS_LIST, e.PROFILE_EMBEDDING
+FROM SNOPI_TRANSFORM._COMMON.DIM_EMPLOYEES e;
+
+CREATE OR REPLACE VIEW SNOPI_CONSUME.HR_RESOURCE_MGMT.VW_HR1_DATA AS
+SELECT sd.SKILL_NAME, sd.DEMAND_COUNT, sd.SUPPLY_COUNT
+FROM SNOPI_TRANSFORM._CONSOLIDATED.ALL_SKILL_DEMAND sd;
+
+CREATE OR REPLACE VIEW SNOPI_CONSUME.HR_RESOURCE_MGMT.VW_HR1_LEAVES AS
+SELECT l.EMPLOYEE_ID AS RESOURCE_ID, l.LEAVE_START, l.LEAVE_END, l.LEAVE_TYPE
+FROM SNOPI_TRANSFORM._CONSOLIDATED.ALL_LEAVES l;
+
+CREATE OR REPLACE VIEW SNOPI_CONSUME.HR_RESOURCE_MGMT.V_EMPLOYEE_SKILLS AS
+SELECT EMPLOYEE_ID, FULL_NAME, EMAIL, DEPARTMENT, DESIGNATION, SKILLS, CERTIFICATIONS, YEARS_OF_EXPERIENCE, AVAILABILITY_STATUS
+FROM SNOPI_TRANSFORM._COMMON.DIM_EMPLOYEES;
+
+CREATE OR REPLACE VIEW SNOPI_CONSUME.HR_RESOURCE_MGMT.V_AVAILABILITY_BOARD AS
+SELECT e.EMPLOYEE_ID, e.FULL_NAME, e.SKILLS, e.AVAILABILITY_STATUS, COUNT(DISTINCT a.PROJECT_CODE) AS ACTIVE_PROJECTS, ARRAY_AGG(DISTINCT a.PROJECT_CODE) AS PROJECT_LIST
+FROM SNOPI_TRANSFORM._COMMON.DIM_EMPLOYEES e
+LEFT JOIN SNOPI_TRANSFORM._CONSOLIDATED.ALL_ASSIGNMENTS a ON e.EMPLOYEE_ID = a.EMPLOYEE_ID AND a.IS_ACTIVE = TRUE
+GROUP BY e.EMPLOYEE_ID, e.FULL_NAME, e.SKILLS, e.AVAILABILITY_STATUS;
+
+CREATE OR REPLACE VIEW SNOPI_CONSUME.HR_RESOURCE_MGMT.V_RESOURCE_RECOMMENDER AS
+SELECT e.EMPLOYEE_ID, e.FULL_NAME, e.SKILLS, e.YEARS_OF_EXPERIENCE, e.AVAILABILITY_STATUS, sm.CLIENT_CODE, sm.PROJECT_CODE, sm.MATCH_SCORE, sm.MATCH_DETAILS
+FROM SNOPI_TRANSFORM._COMMON.DIM_EMPLOYEES e
+JOIN SNOPI_TRANSFORM._ML.SKILL_MATCH_SCORES sm ON e.EMPLOYEE_ID = sm.EMPLOYEE_ID
+WHERE e.AVAILABILITY_STATUS = 'AVAILABLE' ORDER BY sm.MATCH_SCORE DESC;
+
+CREATE OR REPLACE VIEW SNOPI_CONSUME.HR_RESOURCE_MGMT.V_SKILL_GAP_ANALYSIS AS
+SELECT p.CLIENT_CODE, p.PROJECT_CODE, p.PROJECT_NAME, p.TECH_STACK AS REQUIRED_TECH, a.EMPLOYEE_ID, e.FULL_NAME, e.SKILLS AS EMPLOYEE_SKILLS, sm.MATCH_SCORE
+FROM SNOPI_TRANSFORM._CONSOLIDATED.ALL_PROJECTS p
+LEFT JOIN SNOPI_TRANSFORM._CONSOLIDATED.ALL_ASSIGNMENTS a ON p.CLIENT_CODE = a.CLIENT_CODE AND p.PROJECT_CODE = a.PROJECT_CODE AND a.IS_ACTIVE = TRUE
+LEFT JOIN SNOPI_TRANSFORM._COMMON.DIM_EMPLOYEES e ON a.EMPLOYEE_ID = e.EMPLOYEE_ID
+LEFT JOIN SNOPI_TRANSFORM._ML.SKILL_MATCH_SCORES sm ON a.EMPLOYEE_ID = sm.EMPLOYEE_ID AND p.PROJECT_CODE = sm.PROJECT_CODE;
+
+-- ═══════════════════════════════════════════════════════════════
+-- 5E. SNOPI_CONSUME.SALES_ENGINEERING VIEWS
+-- ═══════════════════════════════════════════════════════════════
+
+CREATE OR REPLACE VIEW SNOPI_CONSUME.SALES_ENGINEERING.V_UPSELL_OPPORTUNITIES AS
+SELECT os.CLIENT_CODE, c.CLIENT_NAME, os.PROJECT_CODE, os.SIGNAL_TEXT, os.CONFIDENCE, os.RECOMMENDED_ACTION, os.DETECTED_AT
+FROM SNOPI_TRANSFORM._ML.OPPORTUNITY_SIGNALS os
+JOIN SNOPI_TRANSFORM._COMMON.CONFIG_CLIENTS c ON os.CLIENT_CODE = c.CLIENT_CODE
+WHERE os.SIGNAL_TYPE = 'UPSELL_OPPORTUNITY' AND os.CONFIDENCE >= 0.5 ORDER BY os.CONFIDENCE DESC;
+
+CREATE OR REPLACE VIEW SNOPI_CONSUME.SALES_ENGINEERING.V_SCOPE_EXPANSION_SIGNALS AS
+SELECT os.CLIENT_CODE, c.CLIENT_NAME, os.PROJECT_CODE, os.SIGNAL_TEXT, os.CONFIDENCE, os.RECOMMENDED_ACTION, os.DETECTED_AT
+FROM SNOPI_TRANSFORM._ML.OPPORTUNITY_SIGNALS os
+JOIN SNOPI_TRANSFORM._COMMON.CONFIG_CLIENTS c ON os.CLIENT_CODE = c.CLIENT_CODE
+WHERE os.SIGNAL_TYPE = 'SCOPE_EXPANSION' AND os.CONFIDENCE >= 0.5 ORDER BY os.CONFIDENCE DESC;
+
+CREATE OR REPLACE VIEW SNOPI_CONSUME.SALES_ENGINEERING.V_NEW_ENGAGEMENT_SIGNALS AS
+SELECT os.CLIENT_CODE, c.CLIENT_NAME, os.PROJECT_CODE, os.SIGNAL_TEXT, os.CONFIDENCE, os.RECOMMENDED_ACTION, os.DETECTED_AT
+FROM SNOPI_TRANSFORM._ML.OPPORTUNITY_SIGNALS os
+JOIN SNOPI_TRANSFORM._COMMON.CONFIG_CLIENTS c ON os.CLIENT_CODE = c.CLIENT_CODE
+WHERE os.SIGNAL_TYPE = 'NEW_ENGAGEMENT' AND os.CONFIDENCE >= 0.5 ORDER BY os.CONFIDENCE DESC;
+
+CREATE OR REPLACE VIEW SNOPI_CONSUME.SALES_ENGINEERING.V_CLIENT_SENTIMENT_TREND AS
+SELECT st.CLIENT_CODE, c.CLIENT_NAME, st.PROJECT_CODE, st.PERIOD_START, st.PERIOD_END, st.AVG_SENTIMENT, st.MEETING_COUNT, st.TREND_DIRECTION, st.ALERT_LEVEL
+FROM SNOPI_TRANSFORM._ML.SENTIMENT_TREND st
+JOIN SNOPI_TRANSFORM._COMMON.CONFIG_CLIENTS c ON st.CLIENT_CODE = c.CLIENT_CODE ORDER BY st.COMPUTED_AT DESC;
+
+-- ═══════════════════════════════════════════════════════════════
+-- 5F. SNOPI_CONSUME._INTELLIGENCE VIEWS
+-- ═══════════════════════════════════════════════════════════════
+
+CREATE OR REPLACE VIEW SNOPI_CONSUME._INTELLIGENCE.VW_SENTIMENT_INTELLIGENCE AS
+SELECT
+    ci.CLIENT_NAME, ci.CALL_DATE, ci.INSIGHT_TEXT, ci.TRANSCRIPT_TEXT,
+    ss.SENTIMENT_SCORE,
+    CASE
+        WHEN ss.SENTIMENT_SCORE < -0.3 THEN 'CRITICAL'
+        WHEN ss.SENTIMENT_SCORE < -0.05 THEN 'WARNING'
+        WHEN ss.SENTIMENT_SCORE > 0.3  THEN 'POSITIVE'
+        ELSE 'NEUTRAL'
+    END AS ALERT_LEVEL,
+    ss.RISK_FLAG
+FROM SNOPI_CONSUME.LEADERSHIP.VW_CLIENT_INSIGHTS ci
+LEFT JOIN SNOPI_TRANSFORM._ML.SENTIMENT_SCORES ss ON ci.FEEDBACK_SK = ss.FEEDBACK_SK;
+
+CREATE OR REPLACE VIEW SNOPI_CONSUME._INTELLIGENCE.VW_SENTIMENT_ALERTS AS
+SELECT
+    st.CLIENT_CODE, c.CLIENT_NAME, st.PROJECT_CODE,
+    st.PERIOD_START, st.PERIOD_END, st.AVG_SENTIMENT,
+    st.MEETING_COUNT, st.TREND_DIRECTION, st.ALERT_LEVEL, st.COMPUTED_AT
+FROM SNOPI_TRANSFORM._ML.SENTIMENT_TREND st
+JOIN SNOPI_TRANSFORM._COMMON.CONFIG_CLIENTS c ON st.CLIENT_CODE = c.CLIENT_CODE
+WHERE st.ALERT_LEVEL IN ('WARNING', 'CRITICAL');
+
+CREATE OR REPLACE VIEW SNOPI_CONSUME._INTELLIGENCE.VW_OPPORTUNITY_PIPELINE AS
+SELECT
+    os.CLIENT_CODE, c.CLIENT_NAME, os.PROJECT_CODE,
+    os.SIGNAL_TYPE, os.SIGNAL_TEXT, os.CONFIDENCE,
+    os.RECOMMENDED_ACTION, os.DETECTED_AT
+FROM SNOPI_TRANSFORM._ML.OPPORTUNITY_SIGNALS os
+JOIN SNOPI_TRANSFORM._COMMON.CONFIG_CLIENTS c ON os.CLIENT_CODE = c.CLIENT_CODE
+WHERE os.CONFIDENCE >= 0.5;
+
+CREATE OR REPLACE VIEW SNOPI_CONSUME._INTELLIGENCE.VW_PORTFOLIO_HEALTH AS
+SELECT
+    c.CLIENT_CODE, c.CLIENT_NAME, c.INDUSTRY,
+    COUNT(DISTINCT p.PROJECT_CODE) AS PROJECT_COUNT,
+    SUM(CASE WHEN p.RAG_STATUS = 'RED' THEN 1 ELSE 0 END) AS RED_PROJECTS,
+    SUM(CASE WHEN p.RAG_STATUS = 'AMBER' THEN 1 ELSE 0 END) AS AMBER_PROJECTS,
+    SUM(CASE WHEN p.RAG_STATUS = 'GREEN' THEN 1 ELSE 0 END) AS GREEN_PROJECTS,
+    COUNT(DISTINCT aa.EMPLOYEE_ID) AS TOTAL_TEAM_SIZE,
+    AVG(aa.PERFORMANCE_RATING) AS AVG_PERFORMANCE,
+    AVG(p.NPS_SCORE) AS AVG_NPS,
+    AVG(p.WEEKLY_CLIENT_RATING) AS AVG_CLIENT_RATING,
+    SUM(p.ANNUAL_REVENUE) AS TOTAL_REVENUE
+FROM SNOPI_TRANSFORM._COMMON.CONFIG_CLIENTS c
+LEFT JOIN SNOPI_TRANSFORM._CONSOLIDATED.ALL_PROJECTS p ON c.CLIENT_CODE = p.CLIENT_CODE
+LEFT JOIN SNOPI_TRANSFORM._CONSOLIDATED.ALL_ASSIGNMENTS aa ON p.CLIENT_CODE = aa.CLIENT_CODE AND p.PROJECT_CODE = aa.PROJECT_CODE AND aa.IS_ACTIVE = TRUE
+WHERE c.IS_ACTIVE = TRUE
+GROUP BY c.CLIENT_CODE, c.CLIENT_NAME, c.INDUSTRY;
+
+CREATE OR REPLACE VIEW SNOPI_CONSUME._INTELLIGENCE.VW_RESOURCE_READINESS AS
+SELECT
+    e.EMPLOYEE_SK AS RESOURCE_ID, e.FULL_NAME AS RESOURCE_NAME,
+    ARRAY_TO_STRING(e.SKILLS, ', ') AS SKILLS,
+    e.AVAILABILITY_STATUS AS STATUS, e.CURRENT_UTILIZATION,
+    e.IS_SHADOW, e.PERFORMANCE_RATING, e.YEARS_OF_EXPERIENCE,
+    CASE
+        WHEN e.AVAILABILITY_STATUS = 'BENCH' THEN 1.0
+        WHEN e.IS_SHADOW = TRUE THEN 0.7
+        WHEN e.CURRENT_UTILIZATION < 70 THEN 0.5
+        ELSE 0.2
+    END AS AVAILABILITY_SCORE,
+    (COALESCE(e.PERFORMANCE_RATING, 3.0) / 5.0) AS PERFORMANCE_SCORE
+FROM SNOPI_TRANSFORM._COMMON.DIM_EMPLOYEES e;
+
+CREATE OR REPLACE VIEW SNOPI_CONSUME._INTELLIGENCE.VW_SOLUTION_PATTERNS AS
+SELECT
+    d.CLIENT_CODE, d.PROJECT_CODE, p.PROJECT_NAME,
+    ARRAY_TO_STRING(p.TECH_STACK, ', ') AS TECH_STACK,
+    p.RAG_STATUS, p.NPS_SCORE,
+    k.COMPONENT_NAME, k.RECOMMENDED_SOLUTION AS SOLUTION_PATTERN,
+    k.REUSE_COUNT, dc.CLASSIFICATION
+FROM SNOPI_TRANSFORM._CONSOLIDATED.ALL_DOCUMENTS d
+JOIN SNOPI_TRANSFORM._CONSOLIDATED.ALL_PROJECTS p ON d.CLIENT_CODE = p.CLIENT_CODE AND d.PROJECT_CODE = p.PROJECT_CODE
+LEFT JOIN SNOPI_TRANSFORM._CONSOLIDATED.ALL_KNOWLEDGE_ITEMS k ON d.CLIENT_CODE = k.CLIENT_CODE AND d.PROJECT_CODE = k.PROJECT_CODE
+LEFT JOIN SNOPI_TRANSFORM._ML.DOCUMENT_CLASSIFICATIONS dc ON d.DOC_ID = dc.DOC_ID;
+
+CREATE OR REPLACE VIEW SNOPI_CONSUME._INTELLIGENCE.VW_ACTIVE_ALERTS AS
+SELECT
+    'SENTIMENT' AS ALERT_CATEGORY, sa.CLIENT_NAME, sa.PROJECT_CODE,
+    sa.ALERT_TYPE, sa.AI_DIAGNOSIS AS DETAILS,
+    sa.RECOMMENDED_ACTION, sa.DETECTED_AT, sa.IS_ACTIONED
+FROM SNOPI_CONSUME._INTELLIGENCE.SENTIMENT_ALERTS sa
+WHERE sa.IS_ACTIONED = FALSE
+UNION ALL
+SELECT
+    'OPPORTUNITY' AS ALERT_CATEGORY, oa.CLIENT_NAME, oa.PROJECT_CODE,
+    oa.SIGNAL_TYPE AS ALERT_TYPE, oa.SIGNAL_SUMMARY AS DETAILS,
+    oa.AI_RECOMMENDATION AS RECOMMENDED_ACTION, oa.DETECTED_AT, oa.IS_ACTIONED
+FROM SNOPI_CONSUME._INTELLIGENCE.OPPORTUNITY_ALERTS oa
+WHERE oa.IS_ACTIONED = FALSE;
+
+
+/******************************************************************************
+ *  SECTION 6: STAGES & DIRECTORY TABLES
+ ******************************************************************************
+ *
+ *  INSTRUCTIONS:
+ *  1. Execute as SYSADMIN.
+ *  2. DEL_* stages are per-project document repositories.
+ *  3. Directory tables are enabled on all stages for file listing.
+ *  4. Add new project stages as clients are onboarded.
+ *
+ ******************************************************************************/
+
+USE ROLE SYSADMIN;
+
+-- ─── Utility stages ───
+CREATE STAGE IF NOT EXISTS SNOPI_RAW.GDRIVE.DOC_STAGE   DIRECTORY = (ENABLE = TRUE);
+CREATE STAGE IF NOT EXISTS SNOPI_RAW.GDRIVE.EXCEL_STAGE DIRECTORY = (ENABLE = TRUE);
+
+-- ─── Per-project delivery stages (DEL_<PROJECT_NAME>) ───
+CREATE STAGE IF NOT EXISTS SNOPI_RAW.GDRIVE.DEL_KUSHTI      DIRECTORY = (ENABLE = TRUE);
+CREATE STAGE IF NOT EXISTS SNOPI_RAW.GDRIVE.DEL_HOUSELIGHT  DIRECTORY = (ENABLE = TRUE);
+CREATE STAGE IF NOT EXISTS SNOPI_RAW.GDRIVE.DEL_HEALTHYSIS  DIRECTORY = (ENABLE = TRUE);
+CREATE STAGE IF NOT EXISTS SNOPI_RAW.GDRIVE.DEL_WHEELCO     DIRECTORY = (ENABLE = TRUE);
+CREATE STAGE IF NOT EXISTS SNOPI_RAW.GDRIVE.DEL_KEVMAN      DIRECTORY = (ENABLE = TRUE);
+CREATE STAGE IF NOT EXISTS SNOPI_RAW.GDRIVE.DEL_RXS         DIRECTORY = (ENABLE = TRUE);
+
+-- ─── Streamlit stage for app deployment ───
+CREATE STAGE IF NOT EXISTS SNOPI_CONSUME._INTELLIGENCE.STREAMLIT_STAGE DIRECTORY = (ENABLE = TRUE);
+
+
+/******************************************************************************
+ *  SECTION 7: CORTEX SEARCH SERVICES
+ ******************************************************************************
+ *
+ *  INSTRUCTIONS:
+ *  1. Execute as SYSADMIN.
+ *  2. Cortex Search requires data in the source tables first.
+ *  3. After creation, allow time for initial indexing (may take minutes).
+ *  4. These services power the Streamlit app's search functionality.
+ *
+ *  NOTE: The Cortex Agent (SNOPI_AGENT) must be created via the Snowflake UI
+ *  or the appropriate API — it cannot be fully defined in SQL. The agent
+ *  uses both search services below as tools.
+ *
+ ******************************************************************************/
+
+USE ROLE SYSADMIN;
+
+CREATE OR REPLACE CORTEX SEARCH SERVICE SNOPI_CONSUME._INTELLIGENCE.PROJECT_SEARCH_SERVICE
+    ON SOW_TEXT
+    ATTRIBUTES PROJECT_CODE, PROJECT_NAME, TECH_STACK, DOMAIN, RAG_STATUS, PROJECT_TIER
+    WAREHOUSE = SNOPI_ML_WH
+    TARGET_LAG = '1 day'
+    EMBEDDING_MODEL = 'snowflake-arctic-embed-l-v2.0'
+AS (
+    SELECT
+        d.SOW_TEXT                                                AS sow_text,
+        d.PROJECT_CODE                                           AS project_code,
+        COALESCE(d.PROJECT_NAME, p.PROJECT_NAME, d.PROJECT_CODE) AS project_name,
+        d.PROJECT_DESCRIPTION                                    AS project_description,
+        COALESCE(ARRAY_TO_STRING(p.TECH_STACK, ', '), 'N/A')    AS tech_stack,
+        COALESCE(p.DOMAIN, 'Unknown')                            AS domain,
+        COALESCE(p.RAG_STATUS, 'GREEN')                          AS rag_status,
+        COALESCE(p.PROJECT_TIER, 'TIER_2')                       AS project_tier,
+        p.NPS_SCORE                                              AS nps_score,
+        p.WEEKLY_CLIENT_RATING                                   AS client_rating,
+        p.CLIENT_CODE                                            AS client_code
+    FROM SNOPI_TRANSFORM._CONSOLIDATED.ALL_DOCUMENTS d
+    JOIN SNOPI_TRANSFORM._CONSOLIDATED.ALL_PROJECTS p
+        ON d.CLIENT_CODE = p.CLIENT_CODE AND d.PROJECT_CODE = p.PROJECT_CODE
+    WHERE d.SOW_TEXT IS NOT NULL AND LENGTH(d.SOW_TEXT) > 50
+);
+
+CREATE OR REPLACE CORTEX SEARCH SERVICE SNOPI_CONSUME._INTELLIGENCE.DOCUMENT_SEARCH_SERVICE
+    ON FULL_TEXT
+    ATTRIBUTES PROJECT_CODE, PROJECT_NAME, FILE_TYPE, DOC_CATEGORY
+    WAREHOUSE = SNOPI_ML_WH
+    TARGET_LAG = '1 day'
+    EMBEDDING_MODEL = 'snowflake-arctic-embed-l-v2.0'
+AS (
+    SELECT
+        d.FULL_TEXT                                      AS full_text,
+        d.PROJECT_CODE                                   AS project_code,
+        COALESCE(d.PROJECT_NAME, d.PROJECT_CODE)         AS project_name,
+        d.RELATIVE_PATH                                  AS relative_path,
+        COALESCE(d.FILE_TYPE, 'UNKNOWN')                 AS file_type,
+        CASE
+            WHEN UPPER(d.RELATIVE_PATH) LIKE '%WSR%' THEN 'Weekly Status Report'
+            WHEN UPPER(d.RELATIVE_PATH) LIKE '%MOM%' OR UPPER(d.RELATIVE_PATH) LIKE '%SUMMARY%' THEN 'Meeting Notes'
+            WHEN UPPER(d.RELATIVE_PATH) LIKE '%ARCH%' OR UPPER(d.RELATIVE_PATH) LIKE '%DESIGN%' THEN 'Architecture'
+            WHEN UPPER(d.RELATIVE_PATH) LIKE '%SOW%' OR UPPER(d.RELATIVE_PATH) LIKE '%SCOPE%' THEN 'SOW'
+            WHEN UPPER(d.RELATIVE_PATH) LIKE '%PLAN%' THEN 'Project Plan'
+            ELSE 'Other'
+        END                                              AS doc_category
+    FROM SNOPI_TRANSFORM._CONSOLIDATED.ALL_DOCUMENTS d
+    WHERE d.FULL_TEXT IS NOT NULL AND LENGTH(d.FULL_TEXT) > 50
+);
+
+
+/******************************************************************************
+ *  SECTION 8: STORED PROCEDURES
+ ******************************************************************************
+ *
+ *  INSTRUCTIONS:
+ *  1. Execute as SYSADMIN.
+ *  2. SNOPI_INTELLIGENCE: Unified intelligence procedure used by Cortex Agent.
+ *  3. DEPLOY_STREAMLIT_CODE: Deploys app from STREAMLIT_CODE_BACKUP table.
+ *  4. UPDATE_STREAMLIT_REFS: Updates DB references in the Streamlit code.
+ *
+ ******************************************************************************/
+
+USE ROLE SYSADMIN;
+
+CREATE OR REPLACE PROCEDURE SNOPI_CONSUME._INTELLIGENCE.SNOPI_INTELLIGENCE("INPUT_TEXT" VARCHAR)
+RETURNS VARCHAR
+LANGUAGE SQL
+EXECUTE AS OWNER
+AS 'DECLARE
+    similar_projects VARCHAR DEFAULT '''';
+    sentiment_alerts VARCHAR DEFAULT '''';
+    opportunities VARCHAR DEFAULT '''';
+    top_resources VARCHAR DEFAULT '''';
+    knowledge_patterns VARCHAR DEFAULT '''';
+    unified_result VARCHAR DEFAULT '''';
+BEGIN
+    SELECT COALESCE(LISTAGG(
+        PROJECT_NAME || '' ('' || PROJECT_CODE || '') — ''
+        || ''RAG: '' || COALESCE(RAG_STATUS, ''N/A'')
+        || '', NPS: '' || COALESCE(NPS_SCORE::VARCHAR, ''N/A'')
+        || '', Tech: '' || COALESCE(TECH_STACK, ''N/A''),
+        '' | ''
+    ), ''No projects found'') INTO :similar_projects
+    FROM SNOPI_CONSUME._INTELLIGENCE.VW_SOLUTION_PATTERNS
+    WHERE PROJECT_NAME IS NOT NULL
+    LIMIT 5;
+
+    SELECT COALESCE(LISTAGG(
+        CLIENT_NAME || '' — '' || ALERT_TYPE || '': '' || COALESCE(AI_DIAGNOSIS, ''No diagnosis'')
+        || '' Action: '' || COALESCE(RECOMMENDED_ACTION, ''None''),
+        '' | ''
+    ), ''No alerts'') INTO :sentiment_alerts
+    FROM SNOPI_CONSUME._INTELLIGENCE.SENTIMENT_ALERTS
+    WHERE IS_ACTIONED = FALSE
+    LIMIT 5;
+
+    SELECT COALESCE(LISTAGG(
+        CLIENT_NAME || '' — '' || SIGNAL_TYPE || '': '' || COALESCE(SIGNAL_SUMMARY, ''N/A'')
+        || '' (Conf: '' || ROUND(CONFIDENCE, 2) || '')'',
+        '' | ''
+    ), ''No opportunities'') INTO :opportunities
+    FROM SNOPI_CONSUME._INTELLIGENCE.OPPORTUNITY_ALERTS
+    WHERE IS_ACTIONED = FALSE
+    LIMIT 5;
+
+    SELECT COALESCE(LISTAGG(
+        RESOURCE_NAME || '' — '' || STATUS || '' (Score: '' || ROUND(AVAILABILITY_SCORE, 2) || '')'',
+        '' | ''
+    ), ''No resources'') INTO :top_resources
+    FROM SNOPI_CONSUME._INTELLIGENCE.VW_RESOURCE_READINESS
+    WHERE STATUS IN (''BENCH'', ''AVAILABLE'')
+    LIMIT 5;
+
+    unified_result := ''=== SNOPI INTELLIGENCE BRIEFING ===\n''
+        || ''PROJECTS: '' || :similar_projects || ''\n''
+        || ''SENTIMENT ALERTS: '' || :sentiment_alerts || ''\n''
+        || ''OPPORTUNITIES: '' || :opportunities || ''\n''
+        || ''AVAILABLE RESOURCES: '' || :top_resources;
+
+    RETURN :unified_result;
+END';
+
+
+CREATE OR REPLACE PROCEDURE SNOPI_CONSUME._INTELLIGENCE.DEPLOY_STREAMLIT_CODE()
+RETURNS VARCHAR
+LANGUAGE PYTHON
+RUNTIME_VERSION = '3.11'
+PACKAGES = ('snowflake-snowpark-python')
+HANDLER = 'run'
+EXECUTE AS OWNER
+AS '
+import io
+
+def run(session):
+    rows = session.sql(
+        "SELECT FULL_CODE FROM SNOPI_CONSUME._METADATA.STREAMLIT_CODE_BACKUP LIMIT 1"
+    ).collect()
+    if not rows:
+        return ''No code found in STREAMLIT_CODE_BACKUP''
+    full_code = rows[0]["FULL_CODE"]
+    buf = io.BytesIO(full_code.encode(''utf-8''))
+    session.file.put_stream(
+        buf,
+        ''@SNOPI_CONSUME._INTELLIGENCE.STREAMLIT_STAGE/streamlit_app.py'',
+        auto_compress=False,
+        overwrite=True
+    )
+    return f''Written {len(full_code)} bytes to stage''
+';
+
+
+CREATE OR REPLACE PROCEDURE SNOPI_CONSUME._INTELLIGENCE.UPDATE_STREAMLIT_REFS()
+RETURNS VARCHAR
+LANGUAGE PYTHON
+RUNTIME_VERSION = '3.11'
+PACKAGES = ('snowflake-snowpark-python')
+HANDLER = 'run'
+EXECUTE AS OWNER
+AS '
+def run(session):
+    df = session.sql("SELECT FULL_CODE FROM SNOPI_CONSUME._METADATA.STREAMLIT_CODE_BACKUP").collect()
+    if not df:
+        return "ERROR: No backup code found"
+    code = df[0][''FULL_CODE'']
+    code = code.replace(
+        ''DB = "DASH_DB_SI.ORG_INTEL_HUB"'',
+        ''DB_PM = "SNOPI_CONSUME.PROJECT_MANAGEMENT"\\nDB_LD = "SNOPI_CONSUME.LEADERSHIP"\\nDB_DL = "SNOPI_CONSUME.DELIVERY"\\nDB_HR = "SNOPI_CONSUME.HR_RESOURCE_MGMT"''
+    )
+    replacements = {
+        ''{DB}.PROJECT_MASTER'':      ''{DB_PM}.PROJECT_MASTER'',
+        ''{DB}.CHANGE_LOGS'':         ''{DB_PM}.CHANGE_LOGS'',
+        ''{DB}.CRITICAL_MILESTONES'': ''{DB_PM}.CRITICAL_MILESTONES'',
+        ''{DB}.PROJECT_DOCS'':        ''{DB_DL}.PROJECT_DOCS'',
+        ''{DB}.KNOWLEDGE_BASE'':      ''{DB_DL}.KNOWLEDGE_BASE'',
+    }
+    for old, new in replacements.items():
+        code = code.replace(old, new)
+    import io
+    buf = io.BytesIO(code.encode(''utf-8''))
+    session.file.put_stream(
+        buf,
+        ''@SNOPI_CONSUME._INTELLIGENCE.STREAMLIT_STAGE/streamlit_app.py'',
+        auto_compress=False,
+        overwrite=True
+    )
+    return f"Updated and deployed {len(code)} bytes"
+';
+
+
+/******************************************************************************
+ *  SECTION 9: RBAC GRANTS
+ ******************************************************************************
+ *
+ *  INSTRUCTIONS:
+ *  1. Execute as SYSADMIN (for object grants) and ACCOUNTADMIN (for account grants).
+ *  2. This grants the appropriate privileges to each role.
+ *  3. The pattern is: each persona role gets access to its consume schema.
+ *  4. SNOPI_SYSADMIN gets full DDL/admin on all SNOPI databases.
+ *
+ ******************************************************************************/
+
+USE ROLE SYSADMIN;
+
+-- ═══════════════════════════════════════════════════════════════
+-- 9A. DATABASE-LEVEL GRANTS TO SNOPI_SYSADMIN
+-- ═══════════════════════════════════════════════════════════════
+
+GRANT USAGE, MONITOR, MODIFY, CREATE SCHEMA, CREATE DATABASE ROLE, APPLYBUDGET, EXECUTE AUTO CLASSIFICATION
+    ON DATABASE SNOPI_RAW TO ROLE SNOPI_SYSADMIN;
+GRANT USAGE, MONITOR, MODIFY, CREATE SCHEMA, CREATE DATABASE ROLE, APPLYBUDGET, EXECUTE AUTO CLASSIFICATION
+    ON DATABASE SNOPI_TRANSFORM TO ROLE SNOPI_SYSADMIN;
+GRANT USAGE, MONITOR, MODIFY, CREATE SCHEMA, CREATE DATABASE ROLE, APPLYBUDGET, EXECUTE AUTO CLASSIFICATION
+    ON DATABASE SNOPI_CONSUME TO ROLE SNOPI_SYSADMIN;
+
+-- ═══════════════════════════════════════════════════════════════
+-- 9B. WAREHOUSE GRANTS TO SNOPI_SYSADMIN
+-- ═══════════════════════════════════════════════════════════════
+
+GRANT USAGE, OPERATE, MONITOR, MODIFY, APPLYBUDGET ON WAREHOUSE SNOPI_INGESTION_WH   TO ROLE SNOPI_SYSADMIN;
+GRANT USAGE, OPERATE, MONITOR, MODIFY, APPLYBUDGET ON WAREHOUSE SNOPI_ML_WH          TO ROLE SNOPI_SYSADMIN;
+GRANT USAGE, OPERATE, MONITOR, MODIFY, APPLYBUDGET ON WAREHOUSE SNOPI_TRANSFORM_WH   TO ROLE SNOPI_SYSADMIN;
+GRANT USAGE, OPERATE, MONITOR, MODIFY, APPLYBUDGET ON WAREHOUSE SNOPI_QUERY_WH       TO ROLE SNOPI_SYSADMIN;
+
+-- ═══════════════════════════════════════════════════════════════
+-- 9C. WAREHOUSE GRANTS TO PERSONA ROLES
+-- ═══════════════════════════════════════════════════════════════
+
+GRANT USAGE ON WAREHOUSE SNOPI_QUERY_WH TO ROLE SNOPI_BU_HEAD;
+GRANT USAGE ON WAREHOUSE SNOPI_QUERY_WH TO ROLE SNOPI_VIEWER;
+GRANT USAGE ON WAREHOUSE SNOPI_QUERY_WH TO ROLE SNOPI_ANALYST;
+
+-- ═══════════════════════════════════════════════════════════════
+-- 9D. GRANTS TO SNOPI_BU_HEAD (cross-functional visibility)
+-- ═══════════════════════════════════════════════════════════════
+
+-- Tables
+GRANT SELECT, INSERT ON TABLE SNOPI_CONSUME.PROJECT_MANAGEMENT.CHANGE_LOGS TO ROLE SNOPI_BU_HEAD;
+GRANT SELECT ON TABLE SNOPI_CONSUME._INTELLIGENCE.OPPORTUNITY_ALERTS TO ROLE SNOPI_BU_HEAD;
+GRANT SELECT ON TABLE SNOPI_CONSUME._INTELLIGENCE.PROJECT_SIMILARITY_RESULTS TO ROLE SNOPI_BU_HEAD;
+GRANT SELECT ON TABLE SNOPI_CONSUME._INTELLIGENCE.SENTIMENT_ALERTS TO ROLE SNOPI_BU_HEAD;
+GRANT SELECT ON TABLE SNOPI_CONSUME._INTELLIGENCE.UNIFIED_RECOMMENDATIONS TO ROLE SNOPI_BU_HEAD;
+
+-- Views
+GRANT SELECT ON VIEW SNOPI_CONSUME._INTELLIGENCE.VW_ACTIVE_ALERTS TO ROLE SNOPI_BU_HEAD;
+GRANT SELECT ON VIEW SNOPI_CONSUME._INTELLIGENCE.VW_OPPORTUNITY_PIPELINE TO ROLE SNOPI_BU_HEAD;
+GRANT SELECT ON VIEW SNOPI_CONSUME._INTELLIGENCE.VW_PORTFOLIO_HEALTH TO ROLE SNOPI_BU_HEAD;
+GRANT SELECT ON VIEW SNOPI_CONSUME._INTELLIGENCE.VW_RESOURCE_READINESS TO ROLE SNOPI_BU_HEAD;
+GRANT SELECT ON VIEW SNOPI_CONSUME._INTELLIGENCE.VW_SENTIMENT_ALERTS TO ROLE SNOPI_BU_HEAD;
+GRANT SELECT ON VIEW SNOPI_CONSUME._INTELLIGENCE.VW_SENTIMENT_INTELLIGENCE TO ROLE SNOPI_BU_HEAD;
+GRANT SELECT ON VIEW SNOPI_CONSUME._INTELLIGENCE.VW_SOLUTION_PATTERNS TO ROLE SNOPI_BU_HEAD;
+
+-- Procedure & services
+GRANT USAGE ON PROCEDURE SNOPI_CONSUME._INTELLIGENCE.SNOPI_INTELLIGENCE(VARCHAR) TO ROLE SNOPI_BU_HEAD;
+GRANT USAGE ON CORTEX SEARCH SERVICE SNOPI_CONSUME._INTELLIGENCE.PROJECT_SEARCH_SERVICE TO ROLE SNOPI_BU_HEAD;
+GRANT USAGE ON CORTEX SEARCH SERVICE SNOPI_CONSUME._INTELLIGENCE.DOCUMENT_SEARCH_SERVICE TO ROLE SNOPI_BU_HEAD;
+
+-- ═══════════════════════════════════════════════════════════════
+-- 9E. PROCEDURE GRANTS TO SNOPI_SYSADMIN
+-- ═══════════════════════════════════════════════════════════════
+
+GRANT USAGE ON PROCEDURE SNOPI_CONSUME._INTELLIGENCE.DEPLOY_STREAMLIT_CODE() TO ROLE SNOPI_SYSADMIN;
+
+
+/******************************************************************************
+ *  SECTION 10: STREAMLIT APP DEPLOYMENT
+ ******************************************************************************
+ *
+ *  INSTRUCTIONS:
+ *  1. The Streamlit app code should be stored in the
+ *     SNOPI_CONSUME._METADATA.STREAMLIT_CODE_BACKUP table.
+ *  2. OPTION A: Copy the app code from the source account and INSERT it.
+ *  3. OPTION B: Upload the .py file to the STREAMLIT_STAGE directly.
+ *  4. Then create the Streamlit object pointing to the stage.
+ *
+ *  TO IMPORT CODE FROM SOURCE ACCOUNT:
+ *  a) In the SOURCE account, run:
+ *       SELECT FULL_CODE FROM SNOPI_CONSUME._METADATA.STREAMLIT_CODE_BACKUP;
+ *  b) Copy the output.
+ *  c) In the TARGET account, INSERT the code into STREAMLIT_CODE_BACKUP.
+ *  d) Then call DEPLOY_STREAMLIT_CODE() to push it to the stage.
+ *
+ ******************************************************************************/
+
+USE ROLE SYSADMIN;
+
+-- Step 1: Insert your Streamlit code into the backup table
+-- <<CHANGE_ME>>: Paste your full Streamlit Python code between the quotes
+-- INSERT INTO SNOPI_CONSUME._METADATA.STREAMLIT_CODE_BACKUP (FULL_CODE, EXPORTED_AT)
+-- VALUES ($$<PASTE_YOUR_STREAMLIT_CODE_HERE>$$, CURRENT_TIMESTAMP());
+
+-- Step 2: Deploy from backup table to stage
+-- CALL SNOPI_CONSUME._INTELLIGENCE.DEPLOY_STREAMLIT_CODE();
+
+-- Step 3: Create the Streamlit app object
+CREATE STREAMLIT IF NOT EXISTS SNOPI_CONSUME._INTELLIGENCE.ORG_INTELLIGENCE_HUB
+    ROOT_LOCATION = '@SNOPI_CONSUME._INTELLIGENCE.STREAMLIT_STAGE'
+    MAIN_FILE = 'streamlit_app.py'
+    QUERY_WAREHOUSE = SNOPI_QUERY_WH
+    TITLE = 'Snopi.ai - Org Intelligence Hub';
+
+
+/******************************************************************************
+ *  SECTION 11: ONE-TIME SCRIPTS
+ ******************************************************************************
+ *
+ *  INSTRUCTIONS:
+ *  1. Run AFTER all other sections are complete and data has been loaded.
+ *  2. The DOC_CACHE backfill parses all existing documents in DEL_* stages.
+ *  3. This is a long-running operation — each doc takes ~60s for OCR parsing.
+ *  4. Run during off-peak hours to avoid consuming excessive credits.
+ *
+ ******************************************************************************/
+
+-- ═══════════════════════════════════════════════════════════════
+-- 11A. BACKFILL DOC_CACHE FROM EXISTING STAGE DOCUMENTS
+-- ═══════════════════════════════════════════════════════════════
+-- This script scans all DEL_* stages in SNOPI_RAW.GDRIVE,
+-- parses documents not yet cached using AI_PARSE_DOCUMENT (OCR),
+-- and stores the text in DOC_CACHE for fast Q&A lookups.
+
+DECLARE
+    stage_name VARCHAR;
+    file_name VARCHAR;
+    project_name VARCHAR;
+    files_rs RESULTSET;
+BEGIN
+    SHOW STAGES IN SNOPI_RAW.GDRIVE;
+    LET stages CURSOR FOR SELECT "name" FROM TABLE(RESULT_SCAN(LAST_QUERY_ID())) WHERE "name" LIKE 'DEL_%';
+    FOR s IN stages DO
+        stage_name := s."name";
+        project_name := SUBSTR(stage_name, 5);
+        EXECUTE IMMEDIATE 'LIST @SNOPI_RAW.GDRIVE.' || stage_name;
+        files_rs := (EXECUTE IMMEDIATE
+            'SELECT SPLIT_PART("name", ''/'', -1) AS fname
+             FROM TABLE(RESULT_SCAN(LAST_QUERY_ID()))
+             WHERE SPLIT_PART("name", ''/'', -1) NOT IN
+                (SELECT FILE_NAME FROM SNOPI_RAW.GDRIVE.DOC_CACHE WHERE PROJECT_NAME = ''' || project_name || ''')');
+        LET files CURSOR FOR files_rs;
+        FOR f IN files DO
+            file_name := f.fname;
+            BEGIN
+                EXECUTE IMMEDIATE '
+                    MERGE INTO SNOPI_RAW.GDRIVE.DOC_CACHE t
+                    USING (SELECT ''' || :project_name || ''' AS PROJECT_NAME,
+                                  ''' || :file_name || ''' AS FILE_NAME,
+                                  AI_PARSE_DOCUMENT(TO_FILE(''@SNOPI_RAW.GDRIVE.' || :stage_name || ''', ''' || :file_name || '''), {''mode'': ''OCR''})::STRING AS PARSED_CONTENT) s
+                    ON t.PROJECT_NAME = s.PROJECT_NAME AND t.FILE_NAME = s.FILE_NAME
+                    WHEN NOT MATCHED THEN INSERT (PROJECT_NAME, FILE_NAME, PARSED_CONTENT) VALUES (s.PROJECT_NAME, s.FILE_NAME, s.PARSED_CONTENT)';
+            EXCEPTION
+                WHEN OTHER THEN NULL;
+            END;
+        END FOR;
+    END FOR;
+END;
+
+
+/******************************************************************************
+ *  SECTION 12: POST-INSTALLATION CHECKLIST
+ ******************************************************************************
+ *
+ *  After running all sections above, verify the following:
+ *
+ *  [ ] 1. All 20 custom roles created:        SHOW ROLES LIKE 'SNOPI_%';
+ *  [ ] 2. All 4 resource monitors active:      SHOW RESOURCE MONITORS;
+ *  [ ] 3. All 8 warehouses created:            SHOW WAREHOUSES LIKE 'SNOPI_%';
+ *  [ ] 4. 3 databases created:                 SHOW DATABASES LIKE 'SNOPI_%';
+ *  [ ] 5. All schemas created (20+):           SHOW SCHEMAS IN DATABASE SNOPI_RAW;
+ *                                              SHOW SCHEMAS IN DATABASE SNOPI_TRANSFORM;
+ *                                              SHOW SCHEMAS IN DATABASE SNOPI_CONSUME;
+ *  [ ] 6. All tables created (40+):            Check each schema
+ *  [ ] 7. All views created (30+):             SHOW VIEWS IN DATABASE SNOPI_CONSUME;
+ *  [ ] 8. Stages created with directory:       SHOW STAGES IN SNOPI_RAW.GDRIVE;
+ *  [ ] 9. Cortex Search services active:       SHOW CORTEX SEARCH SERVICES IN SNOPI_CONSUME._INTELLIGENCE;
+ *  [ ] 10. Stored procedures created:          SHOW PROCEDURES IN SNOPI_CONSUME._INTELLIGENCE;
+ *  [ ] 11. Streamlit app accessible:           SHOW STREAMLITS;
+ *  [ ] 12. DOC_CACHE backfill complete:        SELECT COUNT(*) FROM SNOPI_RAW.GDRIVE.DOC_CACHE;
+ *  [ ] 13. Data migrated (tables populated):   Check row counts in _CONSOLIDATED tables
+ *
+ *  CORTEX AGENT NOTE:
+ *  The SNOPI_AGENT cortex agent must be recreated manually via the Snowflake UI
+ *  or Cortex Agent API. It should be configured with:
+ *  - Tools: PROJECT_SEARCH_SERVICE, DOCUMENT_SEARCH_SERVICE
+ *  - Procedure: SNOPI_INTELLIGENCE(VARCHAR)
+ *  - Location: SNOPI_CONSUME._INTELLIGENCE.SNOPI_AGENT
+ *
+ *  DATA MIGRATION NOTE:
+ *  This script creates the schema/structure only. To migrate DATA:
+ *  1. Export data from source account using COPY INTO for each table
+ *  2. Stage the exported files in the target account
+ *  3. COPY INTO the target tables
+ *  4. Re-run the DOC_CACHE backfill (Section 11) for any new documents
+ *
+ ******************************************************************************/
